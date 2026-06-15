@@ -27,4 +27,7 @@ kaggle.json
 
 # IDE files
 .vscode/
-.idea/
+.idea/.venv/
+__pycache__/
+.DS_Store
+kaggle.json
