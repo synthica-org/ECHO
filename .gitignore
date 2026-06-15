@@ -1,0 +1,30 @@
+# Python virtual environment
+.venv/
+
+# Python cache files
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Dataset folder
+data/
+
+# Model outputs / experiment results
+results_v5/
+
+# Kaggle credentials
+kaggle.json
+
+# OS files
+.DS_Store
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Environment variables
+.env
+
+# IDE files
+.vscode/
+.idea/

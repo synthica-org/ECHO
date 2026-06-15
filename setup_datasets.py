@@ -88,11 +88,11 @@ def ensure_kaggle():
 def setup_credentials():
     banner("Checking Kaggle credentials")
 
-    local = BASE_DIR / "kaggle.json"
-    if local.exists() and not KAGGLE_JSON.exists():
-        print(f"  Copying kaggle.json from project folder -> ~/.kaggle/")
+    local_credentials = BASE_DIR / "kaggle.json"
+    if local_credentials.exists() and not KAGGLE_JSON.exists():
+        print("  Copying kaggle.json from project folder -> ~/.kaggle/")
         KAGGLE_DIR.mkdir(parents=True, exist_ok=True)
-        shutil.copy(local, KAGGLE_JSON)
+        shutil.copy(local_credentials, KAGGLE_JSON)
         os.chmod(KAGGLE_JSON, 0o600)
 
     if KAGGLE_JSON.exists():
@@ -105,7 +105,7 @@ def setup_credentials():
     print("    1. Go to https://www.kaggle.com/settings")
     print("    2. API section -> Create New Token")
     print(f"   3. Place kaggle.json at: {KAGGLE_JSON}")
-    print(f"      or here:              {local}")
+    print(f"      or here:              {local_credentials}")
     return False
 
 
@@ -139,15 +139,15 @@ def download_dataset(kaggle_bin, slug, dest_dir, label):
 def unzip_all(directory):
     zips = list(directory.glob("*.zip"))
     if not zips:
-        print(f"  No zip files found — may already be extracted.")
+        print("  No zip files found; may already be extracted.")
         return True
 
-    for z in zips:
-        print(f"  Unzipping {z.name}...")
-        with zipfile.ZipFile(z, "r") as zf:
-            zf.extractall(directory)
-        z.unlink()
-        print(f"  Done, removed {z.name}")
+    for archive_path in zips:
+        print(f"  Unzipping {archive_path.name}...")
+        with zipfile.ZipFile(archive_path, "r") as archive:
+            archive.extractall(directory)
+        archive_path.unlink()
+        print(f"  Done, removed {archive_path.name}")
 
     return True
 
@@ -171,18 +171,20 @@ def find_class_root(base, known_codes):
     for root, dirs, _ in os.walk(base):
         score = 0
         image_subdirs = 0
-        for d in dirs:
-            d_lower = d.lower().strip()
-            subdir = Path(root) / d
-            if d_lower[:3] in codes_lower or any(c in d_lower for c in codes_lower):
+        for dirname in dirs:
+            dirname_lower = dirname.lower().strip()
+            subdir = Path(root) / dirname
+            if dirname_lower[:3] in codes_lower or any(
+                c in dirname_lower for c in codes_lower
+            ):
                 score += 1
             try:
-                n = sum(
+                image_count = sum(
                     1
-                    for f in os.listdir(subdir)
-                    if Path(f).suffix.lower() in IMAGE_EXTS
+                    for filename in os.listdir(subdir)
+                    if Path(filename).suffix.lower() in IMAGE_EXTS
                 )
-                if n > 5:
+                if image_count > 5:
                     image_subdirs += 1
             except PermissionError:
                 pass
@@ -203,14 +205,18 @@ def verify_matek(directory):
     total = 0
 
     print(f"  Class root: {root}")
-    for d in sorted(os.listdir(root)):
-        dp = root / d
-        if not dp.is_dir():
+    for dirname in sorted(os.listdir(root)):
+        class_dir = root / dirname
+        if not class_dir.is_dir():
             continue
-        n = sum(1 for f in os.listdir(dp) if Path(f).suffix.lower() in IMAGE_EXTS)
-        if n > 0:
-            total += n
-            print(f"    [{n:5d} imgs]  {d}")
+        image_count = sum(
+            1
+            for filename in os.listdir(class_dir)
+            if Path(filename).suffix.lower() in IMAGE_EXTS
+        )
+        if image_count > 0:
+            total += image_count
+            print(f"    [{image_count:5d} imgs]  {dirname}")
 
     print(f"\n  Total: {total:,} images")
 
@@ -219,9 +225,9 @@ def verify_matek(directory):
         return False
 
     if root != directory:
-        rel = root.relative_to(BASE_DIR)
+        relative_root = root.relative_to(BASE_DIR)
         print(f"\n  NOTE: Update MATEK_PATH in model.py:")
-        print(f"    MATEK_PATH = os.path.join(BASE_DIR, '{rel}')")
+        print(f"    MATEK_PATH = os.path.join(BASE_DIR, '{relative_root}')")
 
     return True
 
@@ -234,10 +240,14 @@ def verify_bone_marrow(directory):
     print(f"  Directory   : {directory}")
     print(f"  Total images: {total:,}")
     print(f"  Subdirs     : {len(subdirs)}")
-    for d in sorted(subdirs)[:10]:
-        dp = directory / d
-        n = sum(1 for f in os.listdir(dp) if Path(f).suffix.lower() in IMAGE_EXTS)
-        print(f"    [{n:5d} imgs]  {d}")
+    for dirname in sorted(subdirs)[:10]:
+        class_dir = directory / dirname
+        image_count = sum(
+            1
+            for filename in os.listdir(class_dir)
+            if Path(filename).suffix.lower() in IMAGE_EXTS
+        )
+        print(f"    [{image_count:5d} imgs]  {dirname}")
     if len(subdirs) > 10:
         print(f"    ... and {len(subdirs)-10} more")
 
@@ -266,8 +276,8 @@ def main():
 
     matek_ok = False
     if already_downloaded(MATEK_DIR):
-        n = count_images(MATEK_DIR)
-        print(f"\n  Matek-19 already present ({n:,} images), skipping.")
+        image_count = count_images(MATEK_DIR)
+        print(f"\n  Matek-19 already present ({image_count:,} images), skipping.")
         matek_ok = True
     else:
         banner("Downloading Matek-19  (~1.5 GB, ~18k images)")
@@ -277,8 +287,8 @@ def main():
 
     bone_ok = False
     if already_downloaded(BONE_DIR):
-        n = count_images(BONE_DIR)
-        print(f"\n  Bone Marrow already present ({n:,} images), skipping.")
+        image_count = count_images(BONE_DIR)
+        print(f"\n  Bone Marrow already present ({image_count:,} images), skipping.")
         bone_ok = True
     else:
         banner("Downloading Bone Marrow  (~3.8 GB, ~170k images)")
@@ -288,20 +298,18 @@ def main():
             bone_ok = verify_bone_marrow(BONE_DIR)
 
     banner("Summary")
-    matek_n = count_images(MATEK_DIR)
-    bone_n = count_images(BONE_DIR)
-    print(
-        f"  Matek-19    : {'OK  (' + str(matek_n) + ' images)' if matek_ok else 'FAILED'}"
-    )
-    print(
-        f"  Bone Marrow : {'OK  (' + str(bone_n)  + ' images)' if bone_ok  else 'FAILED (optional)'}"
-    )
+    matek_count = count_images(MATEK_DIR)
+    bone_count = count_images(BONE_DIR)
+    matek_status = f"OK  ({matek_count} images)" if matek_ok else "FAILED"
+    bone_status = f"OK  ({bone_count} images)" if bone_ok else "FAILED (optional)"
+    print(f"  Matek-19    : {matek_status}")
+    print(f"  Bone Marrow : {bone_status}")
 
     if matek_ok:
         print("\n  Ready. Run:")
         print("    python model.py")
     else:
-        print("\n  Matek-19 failed — check errors above.")
+        print("\n  Matek-19 failed; check errors above.")
         sys.exit(1)
 
 

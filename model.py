@@ -1,23 +1,3 @@
-"""Conditional diagnostic model for peripheral-blood and bone-marrow smears.
-
-The pipeline stacks three complementary views of a single-cell image:
-
-  * a lightweight YOLO-style convolutional classifier for cell type, lineage
-    stage and bone-marrow pattern (cheap, runs on every image);
-  * an EfficientNet-B0 feature extractor, mostly frozen, fine-tuned for the
-    cancer endpoint;
-  * a conditional invertible network (cINN) whose coupling layers are
-    conditioned on hand-engineered morphological priors plus the YOLO
-    embedding. Its final hematologic-malignancy call ensembles four heads --
-    a neural net, a logistic forecaster, a soft decision tree and prototype
-    (SVM-style) distances -- and it also predicts severity and prognosis.
-
-Auxiliary labels (lineage stage, severity, prognosis, marrow pattern) are not
-annotated directly; they are derived from the cell type through the
-literature-based mappings in ``BiologicalMapper``, which lets every head train
-from cell-type-labelled data (Matek-19, PBC, a bone-marrow set).
-"""
-
 import os
 import sys
 import math
@@ -144,21 +124,19 @@ class Config:
     HEAD_HIDDEN = [512, 256, 128]
     HEAD_DROPOUT = 0.5
 
-    CANCER_WEIGHT = 1.5  # cancer is the clinical endpoint, so it dominates the loss
+    CANCER_WEIGHT = 1.5
     HEMA_WEIGHT = 0.8
     SEVERITY_WEIGHT = 0.7
     PROGNOSIS_WEIGHT = 0.6
     BMP_WEIGHT = 0.5
     CELL_TYPE_WEIGHT = 0.5
-    MARGIN_WEIGHT = 0.1  # pushes the cINN class prototypes apart
-    INVERTIBILITY_WEIGHT = 0.01  # keeps the coupling layers near volume-preserving
+    MARGIN_WEIGHT = 0.1
+    INVERTIBILITY_WEIGHT = 0.01
 
-    # The data is dominated by healthy/mature cells, so imbalance is fought on
-    # two fronts: a resampling sampler and an inverse-frequency loss.
     USE_WEIGHTED_SAMPLER = True
     USE_CLASS_WEIGHTED_LOSS = True
     CLASS_WEIGHT_CAP = 50.0
-    NN_WARMUP_EPOCHS = 3  # warm up the NN head alone before blending the ensemble
+    NN_WARMUP_EPOCHS = 3
 
     BENCHMARK_WARMUP_BATCHES = 3
     BENCHMARK_REPEATS = 5
@@ -189,13 +167,6 @@ class Config:
 
 
 class BiologicalMapper:
-    """Hand-curated priors that turn a cell type into the auxiliary labels.
-
-    These tables are fixed domain knowledge (hematopoietic maturation order,
-    typical malignant associations, marrow patterns), not learned parameters --
-    they bootstrap weak labels for tasks we have no direct annotation for.
-    """
-
     CELL_TO_HEMA = {
         "MYB": 1,
         "MOB": 1,
@@ -276,9 +247,6 @@ class BiologicalMapper:
 
     @staticmethod
     def get_condition_vector(cell_type: str) -> np.ndarray:
-        # 25-d conditioning signal: a 15-d cell-type one-hot followed by 10
-        # hand-engineered morphology priors (maturity, lineage, granularity,
-        # nuclear:cytoplasm ratio, chromatin) the cINN couples on.
         vector = np.zeros(25, dtype=np.float32)
         cell_index = (
             Config.MATEK_CLASSES.index(cell_type)
@@ -422,13 +390,13 @@ class LargeScaleDatasetLoader:
             print(f"  Path not found: {path}")
             return pd.DataFrame()
 
-        _reverse: Dict[str, str] = {}
+        class_lookup: Dict[str, str] = {}
         for code in Config.MATEK_CLASSES:
-            _reverse[code.lower()] = code
+            class_lookup[code.lower()] = code
         for code, fullname in Config.MATEK_FULL_NAMES.items():
-            _reverse[fullname.lower()] = code
-            _reverse[fullname.lower().replace(" ", "_")] = code
-            _reverse[fullname.lower().replace(" ", "")] = code
+            class_lookup[fullname.lower()] = code
+            class_lookup[fullname.lower().replace(" ", "_")] = code
+            class_lookup[fullname.lower().replace(" ", "")] = code
 
         records, skipped = [], []
         for entry in sorted(os.listdir(path)):
@@ -442,11 +410,11 @@ class LargeScaleDatasetLoader:
             if entry_lower[:3] in {c.lower() for c in Config.MATEK_CLASSES}:
                 cell_type = entry_lower[:3].upper()
             if cell_type is None:
-                cell_type = _reverse.get(entry_lower)
+                cell_type = class_lookup.get(entry_lower)
             if cell_type is None:
-                for key, val in _reverse.items():
+                for key, value in class_lookup.items():
                     if key in entry_lower:
-                        cell_type = val
+                        cell_type = value
                         break
 
             if cell_type is None:
@@ -587,19 +555,19 @@ class LargeScaleDatasetLoader:
         dfs = []
 
         if matek_path and os.path.exists(matek_path):
-            df_m = self.load_matek_dataset(matek_path)
-            if len(df_m):
-                dfs.append(df_m)
+            matek_df = self.load_matek_dataset(matek_path)
+            if len(matek_df):
+                dfs.append(matek_df)
 
         if pbc_path and os.path.exists(pbc_path):
-            df_p = self.load_pbc(pbc_path)
-            if len(df_p):
-                dfs.append(df_p)
+            pbc_df = self.load_pbc(pbc_path)
+            if len(pbc_df):
+                dfs.append(pbc_df)
 
         if bone_marrow_path and os.path.exists(bone_marrow_path):
-            df_b = self.load_bone_marrow(bone_marrow_path)
-            if len(df_b):
-                dfs.append(df_b)
+            bone_marrow_df = self.load_bone_marrow(bone_marrow_path)
+            if len(bone_marrow_df):
+                dfs.append(bone_marrow_df)
 
         if not dfs:
             print("\nERROR: All dataset loaders returned empty DataFrames.")
@@ -638,7 +606,7 @@ class LargeScaleDatasetLoader:
         )
 
         print(
-            f"\nSplit — Train: {len(train_df):,}  Val: {len(val_df):,}  Test: {len(test_df):,}"
+            f"\nSplit - Train: {len(train_df):,}  Val: {len(val_df):,}  Test: {len(test_df):,}"
         )
         return (
             train_df.reset_index(drop=True),
@@ -735,12 +703,12 @@ class YoloClassifier(nn.Module):
         )
 
     def forward(self, x):
-        feat = self.dropout(self.flatten(self.features(x)))
+        features = self.dropout(self.flatten(self.features(x)))
         return {
-            "cell_type_logits": self.cell_type_head(feat),
-            "hema_logits": self.hema_head(feat),
-            "bmp_logits": self.bmp_head(feat),
-            "features": self.feature_projection(feat),
+            "cell_type_logits": self.cell_type_head(features),
+            "hema_logits": self.hema_head(features),
+            "bmp_logits": self.bmp_head(features),
+            "features": self.feature_projection(features),
         }
 
 
@@ -761,8 +729,8 @@ class CNNFeatureExtractor(nn.Module):
         self.cancer_head = nn.Linear(config.CNN_FEATURE_DIM, config.NUM_CANCER)
 
     def forward(self, x):
-        feat = self.projection(self.backbone(x))
-        return feat, self.cancer_head(feat)
+        features = self.projection(self.backbone(x))
+        return features, self.cancer_head(features)
 
 
 class CouplingBlock(nn.Module):
@@ -792,11 +760,11 @@ class CouplingBlock(nn.Module):
 
     def forward(self, x, condition):
         x1, x2 = x[:, : self.split], x[:, self.split :]
-        ctx = torch.cat([x1, condition], dim=1)
-        s = self.scale_net(ctx)
-        t = self.translate_net(ctx)
-        z2 = x2 * torch.exp(s.clamp(-5, 5)) + t
-        return torch.cat([x1, z2], dim=1), s.sum(dim=1)
+        context = torch.cat([x1, condition], dim=1)
+        scale = self.scale_net(context)
+        translation = self.translate_net(context)
+        transformed = x2 * torch.exp(scale.clamp(-5, 5)) + translation
+        return torch.cat([x1, transformed], dim=1), scale.sum(dim=1)
 
 
 class EnhancedCINN(nn.Module):
@@ -883,8 +851,6 @@ class EnhancedCINN(nn.Module):
 
     @staticmethod
     def _standardize(logits):
-        # z-score each head's logits so four classifiers on very different
-        # scales (a linear forecaster vs. negative distances) blend fairly.
         mean = logits.mean(dim=1, keepdim=True)
         std = logits.std(dim=1, keepdim=True)
         return (logits - mean) / (std + 1e-6)
@@ -898,20 +864,18 @@ class EnhancedCINN(nn.Module):
             dim=1,
         )
 
-        z = cnn_features
+        latent = cnn_features
         total_log_det = torch.zeros(cnn_features.size(0), device=cnn_features.device)
         for layer in self.coupling_layers:
-            z, ld = layer(z, condition)
-            total_log_det += ld
+            latent, log_det = layer(latent, condition)
+            total_log_det += log_det
 
-        combined = torch.cat([z, condition], dim=1)
+        combined = torch.cat([latent, condition], dim=1)
         cancer_nn = self.cancer_head(combined)
         cancer_lr = self.logistic_forecast(combined)
         cancer_tree = self.soft_decision_tree(combined)
         cancer_svm = self.svm_distances(combined)
         if nn_only:
-            # During warmup the auxiliary heads are still random, so lean on the
-            # neural head alone instead of letting them drag the blend around.
             cancer_logits = cancer_nn
         else:
             cancer_logits = (
@@ -921,8 +885,6 @@ class EnhancedCINN(nn.Module):
                 + 0.15 * self._standardize(cancer_svm)
             )
 
-        # Compute each auxiliary head once; with dropout active a second call
-        # would draw a different mask and desync logits from probs.
         severity_logits = self.severity_head(combined)
         prognosis_logits = self.prognosis_head(combined)
 
@@ -938,7 +900,7 @@ class EnhancedCINN(nn.Module):
             "prognosis_logits": prognosis_logits,
             "prognosis_probs": F.softmax(prognosis_logits, dim=1),
             "log_det_jacobian": total_log_det,
-            "latent": z,
+            "latent": latent,
             "combined_features": combined,
         }
 
@@ -1012,16 +974,18 @@ class ConfidenceCalibrator:
     @staticmethod
     def compute_ece(probabilities, labels, n_bins=15):
         bin_edges = np.linspace(0, 1, n_bins + 1)
-        pred_conf = probabilities.max(axis=1)
-        pred_labels = probabilities.argmax(axis=1)
-        correct = (pred_labels == labels).astype(float)
+        predicted_confidence = probabilities.max(axis=1)
+        predicted_labels = probabilities.argmax(axis=1)
+        correct = (predicted_labels == labels).astype(float)
         ece = 0.0
         for i in range(n_bins):
-            mask = (pred_conf > bin_edges[i]) & (pred_conf <= bin_edges[i + 1])
+            mask = (predicted_confidence > bin_edges[i]) & (
+                predicted_confidence <= bin_edges[i + 1]
+            )
             if mask.sum() == 0:
                 continue
             ece += (mask.sum() / len(labels)) * abs(
-                correct[mask].mean() - pred_conf[mask].mean()
+                correct[mask].mean() - predicted_confidence[mask].mean()
             )
         return ece
 
@@ -1038,21 +1002,23 @@ class ConfidenceCalibrator:
     @staticmethod
     def plot_reliability_diagram(probabilities, labels, save_path, n_bins=15):
         fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 6))
-        pred_conf = probabilities.max(axis=1)
-        pred_labels = probabilities.argmax(axis=1)
-        correct = (pred_labels == labels).astype(float)
+        predicted_confidence = probabilities.max(axis=1)
+        predicted_labels = probabilities.argmax(axis=1)
+        correct = (predicted_labels == labels).astype(float)
         bins = np.linspace(0, 1, n_bins + 1)
-        bin_accs, bin_confs = [], []
+        bin_accuracies, bin_confidences = [], []
         for i in range(n_bins):
-            mask = (pred_conf > bins[i]) & (pred_conf <= bins[i + 1])
+            mask = (predicted_confidence > bins[i]) & (
+                predicted_confidence <= bins[i + 1]
+            )
             if mask.sum() == 0:
                 continue
-            bin_accs.append(correct[mask].mean())
-            bin_confs.append(pred_conf[mask].mean())
+            bin_accuracies.append(correct[mask].mean())
+            bin_confidences.append(predicted_confidence[mask].mean())
 
         ax1.bar(
-            bin_confs,
-            bin_accs,
+            bin_confidences,
+            bin_accuracies,
             width=1 / n_bins,
             alpha=0.7,
             color="steelblue",
@@ -1065,12 +1031,18 @@ class ConfidenceCalibrator:
         ax1.set_title("Reliability Diagram")
         ax1.legend()
 
-        ax2.hist(pred_conf, bins=50, alpha=0.7, color="steelblue", edgecolor="black")
+        ax2.hist(
+            predicted_confidence,
+            bins=50,
+            alpha=0.7,
+            color="steelblue",
+            edgecolor="black",
+        )
         ax2.axvline(
-            pred_conf.mean(),
+            predicted_confidence.mean(),
             color="red",
             linestyle="--",
-            label=f"avg={pred_conf.mean():.3f}",
+            label=f"avg={predicted_confidence.mean():.3f}",
         )
         ax2.set_xlabel("Confidence")
         ax2.set_ylabel("Count")
@@ -1126,11 +1098,6 @@ class TrainerV5:
         self.patience_counter = 0
 
     def _supervised_loss(self, outputs, targets):
-        """Weighted sum of the per-task classification losses for one label set.
-
-        Kept separate from the regularizers so mixup can convex-combine the two
-        label sets without double-counting the target-independent terms.
-        """
         cfg = self.config
         return (
             self.cancer_loss(outputs["cancer_logits"], targets["cancer"])
@@ -1163,10 +1130,6 @@ class TrainerV5:
                 "cell_type": batch["cell_type"].to(self.device),
             }
 
-            # mixup (Zhang et al., 2018): blend a shuffled partner into the image
-            # *and* its condition vector, then split the loss with the same lam so
-            # the soft target matches what the network is shown. Mixing pixels
-            # while keeping the original hard labels would just inject label noise.
             mixed = cfg.MIXUP_ALPHA > 0 and np.random.random() > 0.5
             if mixed:
                 lam = float(np.random.beta(cfg.MIXUP_ALPHA, cfg.MIXUP_ALPHA))
@@ -1285,7 +1248,7 @@ class TrainerV5:
         lr_history = []
 
         for epoch in range(self.config.NUM_EPOCHS):
-            t0 = time.time()
+            start_time = time.time()
             nn_only = epoch < self.config.NN_WARMUP_EPOCHS
             train_loss, train_acc, train_f1 = self.train_epoch(
                 train_loader, scheduler, nn_only=nn_only
@@ -1319,7 +1282,7 @@ class TrainerV5:
             )
             self.history["overfit_score"].append(overfit)
 
-            elapsed = time.time() - t0
+            elapsed = time.time() - start_time
             print(
                 f"Ep {epoch+1:3d}/{self.config.NUM_EPOCHS}{' [nn-warmup]' if nn_only else ''} "
                 f"| Train loss={train_loss:.4f} acc={train_acc:.4f} "
@@ -1360,9 +1323,7 @@ class TrainerV5:
         if not os.path.exists(best_path):
             print("  No best checkpoint recorded; saving current weights.")
             torch.save(self.model.state_dict(), best_path)
-        self.model.load_state_dict(
-            torch.load(best_path, map_location=self.device)
-        )
+        self.model.load_state_dict(torch.load(best_path, map_location=self.device))
         final_metrics, final_results = self.evaluate(
             test_loader, "Final Test", record_class_freq=False
         )
@@ -1432,15 +1393,15 @@ class TrainerV5:
 
     def plot_overfitting_analysis(self):
         n = len(self.history["overfit_score"])
-        ep = np.arange(1, n + 1)
+        epochs = np.arange(1, n + 1)
         fig, axes = plt.subplots(2, 3, figsize=(22, 12))
 
         ax = axes[0, 0]
-        ax.plot(ep, self.history["overfit_score"], color="crimson", linewidth=2)
+        ax.plot(epochs, self.history["overfit_score"], color="crimson", linewidth=2)
         ax.axhline(0.3, color="orange", linestyle="--", label="Warning")
         ax.axhline(0.5, color="red", linestyle="--", label="Critical")
         ax.fill_between(
-            ep, 0, self.history["overfit_score"], alpha=0.15, color="crimson"
+            epochs, 0, self.history["overfit_score"], alpha=0.15, color="crimson"
         )
         ax.set_title("Overfitting Score")
         ax.legend()
@@ -1452,19 +1413,19 @@ class TrainerV5:
             for t, v in zip(self.history["train_acc"], self.history["val_acc"])
         ]
         colors = ["crimson" if g > 0.1 else "steelblue" for g in gap]
-        ax.bar(ep, gap, color=colors, alpha=0.75, edgecolor="white")
+        ax.bar(epochs, gap, color=colors, alpha=0.75, edgecolor="white")
         ax.axhline(0.1, color="orange", linestyle="--", label="10% gap")
         ax.set_title("Train-Val Accuracy Gap")
         ax.legend()
         ax.grid(True, alpha=0.3, axis="y")
 
         ax = axes[0, 2]
-        lg = [
+        loss_gap = [
             max(0, v - t)
             for t, v in zip(self.history["train_loss"], self.history["val_loss"])
         ]
-        ax.plot(ep, lg, color="darkorange", linewidth=2)
-        ax.fill_between(ep, 0, lg, alpha=0.15, color="darkorange")
+        ax.plot(epochs, loss_gap, color="darkorange", linewidth=2)
+        ax.fill_between(epochs, 0, loss_gap, alpha=0.15, color="darkorange")
         ax.set_title("Val Loss Excess")
         ax.grid(True, alpha=0.3)
 
@@ -1492,7 +1453,7 @@ class TrainerV5:
         ax = axes[1, 1]
         if self.history.get("val_entropy"):
             ax.plot(
-                ep[: len(self.history["val_entropy"])],
+                epochs[: len(self.history["val_entropy"])],
                 self.history["val_entropy"],
                 color="teal",
                 linewidth=2,
@@ -1513,7 +1474,7 @@ class TrainerV5:
 
         ax = axes[1, 2]
         ax.plot(
-            ep[: len(self.history["lr"])],
+            epochs[: len(self.history["lr"])],
             self.history["lr"],
             color="darkgreen",
             linewidth=2,
@@ -1606,21 +1567,21 @@ class TrainerV5:
             ax.tick_params(axis="x", rotation=45)
 
         plt.tight_layout()
-        fname = f"confusion_matrix_{split_name.lower()}.png"
+        filename = f"confusion_matrix_{split_name.lower()}.png"
         plt.savefig(
-            os.path.join(self.config.PLOTS_DIR, fname), dpi=150, bbox_inches="tight"
+            os.path.join(self.config.PLOTS_DIR, filename), dpi=150, bbox_inches="tight"
         )
         plt.close()
-        print(f"Saved {fname}")
+        print(f"Saved {filename}")
 
     def save_probability_data(self, results):
         if not results["cancer_probs"]:
             return
         probs = np.array(results["cancer_probs"])
         labels = np.array(results["cancer_labels"])
-        assert len(probs) == len(labels), (
-            f"probs/labels length mismatch: {len(probs)} vs {len(labels)}"
-        )
+        assert len(probs) == len(
+            labels
+        ), f"probs/labels length mismatch: {len(probs)} vs {len(labels)}"
         preds = probs.argmax(axis=1)
 
         df = pd.DataFrame(probs, columns=[f"prob_{c}" for c in Config.CANCER_CLASSES])
@@ -1634,11 +1595,11 @@ class TrainerV5:
         df.to_csv(path, index=False)
         print(f"Saved probability data -> {path}")
 
-        n_pred = int(np.unique(preds).size)
+        predicted_class_count = int(np.unique(preds).size)
         conf_std = float(df["confidence"].std())
-        if n_pred < 2 or conf_std < 1e-3:
+        if predicted_class_count < 2 or conf_std < 1e-3:
             print(
-                f"  [WARNING] Possible model collapse: {n_pred} distinct predicted "
+                f"  [WARNING] Possible model collapse: {predicted_class_count} distinct predicted "
                 f"class(es), confidence std={conf_std:.2e} (model may be ignoring inputs)"
             )
 
@@ -1666,9 +1627,9 @@ class TrainerV5:
                     "f1": round(r.get("f1-score", 0.0), 4),
                 }
             )
-        pc_df = pd.DataFrame(rows)
+        per_class_df = pd.DataFrame(rows)
         path = os.path.join(self.config.METRICS_DIR, "per_class_metrics.csv")
-        pc_df.to_csv(path, index=False)
+        per_class_df.to_csv(path, index=False)
 
         macro_f1 = f1_score(labels, preds, average="macro", zero_division=0)
         bal_acc = balanced_accuracy_score(labels, preds)
@@ -1705,7 +1666,7 @@ class ArchitectureBenchmark:
                 break
             images = batch["image"].to(self.config.DEVICE)
             condition = batch["condition"].to(self.config.DEVICE)
-            cancer = batch["cancer"].clone()  # labels stay on CPU for sklearn
+            cancer = batch["cancer"].clone()
             batches.append((images, condition, cancer))
         return batches
 
@@ -1713,7 +1674,7 @@ class ArchitectureBenchmark:
         state = torch.load(self.checkpoint_path, map_location=self.config.DEVICE)
         if prefix:
             state = {
-                k[len(prefix):]: v for k, v in state.items() if k.startswith(prefix)
+                k[len(prefix) :]: v for k, v in state.items() if k.startswith(prefix)
             }
         missing, unexpected = model.load_state_dict(state, strict=False)
         if unexpected:
@@ -1740,7 +1701,7 @@ class ArchitectureBenchmark:
             macs, _ = profile(
                 _Wrapper(model, logit_fn, one_cond), inputs=(one_img,), verbose=False
             )
-            return 2 * macs / 1e9  # one MAC is a multiply plus an add
+            return 2 * macs / 1e9
         except Exception:
             return None
 
@@ -1763,11 +1724,11 @@ class ArchitectureBenchmark:
         with torch.no_grad():
             for _ in range(self.config.BENCHMARK_REPEATS):
                 self._sync()
-                t0 = time.perf_counter()
+                start_time = time.perf_counter()
                 for images, condition, _ in batches:
                     logit_fn(model, images, condition)
                 self._sync()
-                times.append(time.perf_counter() - t0)
+                times.append(time.perf_counter() - start_time)
 
         times = np.array(times)
         throughput = n_samples / times
@@ -2107,9 +2068,7 @@ def main():
     total, trainable = model.count_parameters()
     print(f"\nModel: {total:,} total params  |  {trainable:,} trainable")
 
-    cancer_class_weights = (
-        class_weights if config.USE_CLASS_WEIGHTED_LOSS else None
-    )
+    cancer_class_weights = class_weights if config.USE_CLASS_WEIGHTED_LOSS else None
     trainer = TrainerV5(model, config, cancer_class_weights=cancer_class_weights)
     metrics, results = trainer.train(train_loader, val_loader, test_loader)
 
