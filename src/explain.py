@@ -1,10 +1,3 @@
-"""Explainability: Grad-CAM saliency and optional SHAP attribution.
-
-A self-contained Grad-CAM is implemented here (no third-party dependency) so the
-pipeline can highlight which parts of a cell drive a prediction. SHAP is wired in
-behind a lazy import and degrades gracefully when the package is absent.
-"""
-
 import os
 
 import numpy as np
@@ -27,8 +20,6 @@ def _denormalise(image_tensor):
 
 
 class GradCAM:
-    """Gradient-weighted class activation mapping for a chosen conv layer."""
-
     def __init__(self, model, target_layer):
         self.model = model
         self.activations = None
@@ -60,16 +51,14 @@ class GradCAM:
 
 
 def _resolve_target_layer(model):
-    """Pick the last conv block of whichever CNN branch the model exposes."""
     if hasattr(model, "cnn"):
         return model.cnn.backbone.features[-1]
     if hasattr(model, "features"):
         return model.features[-1]
-    raise ValueError("could not locate a conv target layer for Grad-CAM")
+    raise ValueError("no conv layer found for Grad-CAM")
 
 
 def run_gradcam(model, loader, config: Config, n_images=12):
-    """Save a grid of Grad-CAM overlays for a handful of test images."""
     config.create_dirs()
     device = config.DEVICE
     model = model.to(device)
@@ -89,33 +78,35 @@ def run_gradcam(model, loader, config: Config, n_images=12):
         hm = heatmaps[i]
         hm_resized = np.array(
             torch.nn.functional.interpolate(
-                torch.tensor(hm)[None, None], size=base.shape[:2], mode="bilinear",
-                align_corners=False)[0, 0]
+                torch.tensor(hm)[None, None],
+                size=base.shape[:2],
+                mode="bilinear",
+                align_corners=False,
+            )[0, 0]
         )
         axes[i].imshow(base)
         axes[i].imshow(hm_resized, cmap="jet", alpha=0.45)
         axes[i].set_title(
             f"pred={config.CANCER_CLASSES[pred_classes[i]]}\ntrue={config.CANCER_CLASSES[int(labels[i])]}",
-            fontsize=9)
+            fontsize=9,
+        )
         axes[i].axis("off")
     for j in range(n_images, len(axes)):
         axes[j].axis("off")
-    plt.suptitle("Grad-CAM: morphological regions driving the prediction", fontweight="bold")
+    plt.suptitle("gradcam")
     plt.tight_layout()
     path = os.path.join(config.PLOTS_DIR, "gradcam_overlays.png")
     plt.savefig(path, dpi=150, bbox_inches="tight")
     plt.close()
-    print(f"Saved {path}")
+    print(f"wrote {path}")
     return path
 
 
 def run_shap(model, loader, config: Config, n_background=32, n_explain=8):
-    """Optional SHAP attribution; no-op with a message if SHAP is unavailable."""
     try:
         import shap
     except Exception:
-        print("[explain] shap not installed; skipping SHAP attribution "
-              "(`pip install shap`). Grad-CAM still ran.")
+        print("shap not installed, skipping")
         return None
 
     device = config.DEVICE
@@ -138,5 +129,5 @@ def run_shap(model, loader, config: Config, n_background=32, n_explain=8):
     shap.image_plot(shap_values, images[:n_explain].cpu().numpy(), show=False)
     plt.savefig(path, dpi=150, bbox_inches="tight")
     plt.close()
-    print(f"Saved {path}")
+    print(f"wrote {path}")
     return path

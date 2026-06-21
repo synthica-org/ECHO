@@ -1,11 +1,4 @@
-"""Compute-cost benchmark: parameters, FLOPs, latency, throughput.
 
-This benchmark is deliberately about *cost*, not accuracy: predictive quality is
-reported (with CIs and fair training) by src/baselines.py and src/ablation.py. The
-earlier benchmark conflated the two and reported a 0.5% "accuracy" for an
-untrained head, which was misleading. Here we time forward passes for the strong
-baselines and the full pipeline on identical staged batches.
-"""
 
 import os
 import gc
@@ -21,7 +14,7 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 
 from .config import Config
-from .models import CompleteDiagnosticModelV5
+from .models import DiagnosticModel
 from .baselines import build_baseline
 
 
@@ -32,7 +25,7 @@ def _sync():
         torch.mps.synchronize()
 
 
-class ArchitectureBenchmark:
+class Benchmark:
     def __init__(self, config: Config):
         self.config = config
 
@@ -72,10 +65,10 @@ class ArchitectureBenchmark:
         cfg.create_dirs()
         batches = self._stage(test_loader)
         if not batches:
-            print("[benchmark] no batches staged; skipping.")
+            print("no batches to benchmark")
             return []
         sample = batches[0]
-        print(f"\n{'='*60}\nCOMPUTE BENCHMARK ({len(batches)} batches on {cfg.DEVICE})\n{'='*60}")
+        print(f"benchmark ({len(batches)} batches, {cfg.DEVICE})")
 
         results = []
         for name in baseline_names:
@@ -87,21 +80,25 @@ class ArchitectureBenchmark:
             del model
             gc.collect()
 
-        full = CompleteDiagnosticModelV5(cfg, variant="full").to(cfg.DEVICE).eval()
+        full = DiagnosticModel(cfg, variant="full").to(cfg.DEVICE).eval()
         stats = self._time_model(lambda x: full(x)["cancer_logits"], batches, sample)
-        stats["name"] = "Full Pipeline (YOLO+CNN+CINN)"
+        stats["name"] = "full"
         stats["params"] = sum(p.numel() for p in full.parameters())
         results.append(stats)
         del full
         gc.collect()
 
-        print(f"\n{'Model':<34}{'Params(M)':>11}{'GFLOPs':>9}{'Lat ms/img':>14}{'Samples/s':>14}")
+        print(
+            f"\n{'Model':<34}{'Params(M)':>11}{'GFLOPs':>9}{'Lat ms/img':>14}{'Samples/s':>14}"
+        )
         print("-" * 82)
         for r in results:
             g = f"{r['gflops']:.2f}" if r["gflops"] else "n/a"
-            print(f"{r['name']:<34}{r['params']/1e6:>11.2f}{g:>9}"
-                  f"{r['latency_ms_mean']:>10.3f}±{r['latency_ms_std']:<3.2f}"
-                  f"{r['throughput_mean']:>10.1f}")
+            print(
+                f"{r['name']:<34}{r['params']/1e6:>11.2f}{g:>9}"
+                f"{r['latency_ms_mean']:>10.3f}±{r['latency_ms_std']:<3.2f}"
+                f"{r['throughput_mean']:>10.1f}"
+            )
         self._plot(results)
         return results
 
@@ -112,23 +109,25 @@ class ArchitectureBenchmark:
         for ax, key, title in [
             (axes[0], "params", "Parameters"),
             (axes[1], "latency_ms_mean", "Latency (ms/img)"),
-            (axes[2], "throughput_mean", "Throughput (samples/s)")]:
+            (axes[2], "throughput_mean", "Throughput (samples/s)"),
+        ]:
             vals = [(r[key] / 1e6 if key == "params" else r[key]) for r in results]
             bars = ax.barh(names, vals, color=palette, alpha=0.85, edgecolor="white")
             ax.bar_label(bars, fmt="%.2f", padding=4, fontsize=9)
-            ax.set_title(title, fontweight="bold")
+            ax.set_title(title)
             ax.grid(True, alpha=0.2, axis="x")
-        plt.suptitle("Compute-cost comparison (accuracy reported separately)",
-                     fontsize=13, fontweight="bold")
+        plt.suptitle("compute")
         plt.tight_layout()
-        plt.savefig(os.path.join(self.config.BENCHMARK_DIR, "architecture_summary.png"),
-                    dpi=150, bbox_inches="tight")
+        plt.savefig(
+            os.path.join(self.config.BENCHMARK_DIR, "architecture_summary.png"),
+            dpi=150,
+            bbox_inches="tight",
+        )
         plt.close()
-        print("Saved architecture_summary.png")
+        print("wrote architecture_summary.png")
 
 
 def _flops_g_safe(forward_fn, sample):
-    """FLOPs for the actual callable; wraps it as a Module for thop."""
     try:
         from thop import profile
     except Exception:

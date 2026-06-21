@@ -1,5 +1,3 @@
-"""Load images, split by patient, export split stats."""
-
 import os
 import re
 import json
@@ -15,7 +13,7 @@ from PIL import Image
 from sklearn.model_selection import GroupShuffleSplit
 
 from .config import Config
-from .labels import BiologicalMapper
+from .labels import LabelMapper
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff"}
 
@@ -23,18 +21,14 @@ IMAGENET_MEAN = [0.485, 0.456, 0.406]
 IMAGENET_STD = [0.229, 0.224, 0.225]
 
 
-def extract_patient_id(image_path: str, source: str, regex: Optional[str]) -> Optional[str]:
-    """Recover a patient/donor id from a filename via a configurable regex.
-
-    Returns ``None`` when no id can be recovered, which the caller treats as
-    "patient-level separation not possible for this image".
-    """
+def extract_patient_id(
+    image_path: str, source: str, regex: Optional[str]
+) -> Optional[str]:
     if not regex:
         return None
     match = re.search(regex, os.path.basename(image_path))
     if not match:
         return None
-    # Prefer a named group "pid", else the first capture group, else whole match.
     if match.groupdict().get("pid"):
         return f"{source}:{match.group('pid')}"
     if match.groups():
@@ -42,12 +36,11 @@ def extract_patient_id(image_path: str, source: str, regex: Optional[str]) -> Op
     return f"{source}:{match.group(0)}"
 
 
-class LargeScaleDatasetLoader:
-    """Builds a unified record table from the supported single-cell datasets."""
+class DatasetLoader:
 
     def __init__(self, config: Config):
         self.config = config
-        self.mapper = BiologicalMapper()
+        self.mapper = LabelMapper()
 
     def _make_record(self, image_path: str, cell_type: str, source: str) -> dict:
         record = {
@@ -57,9 +50,11 @@ class LargeScaleDatasetLoader:
         }
         record.update(self.mapper.derived_labels(cell_type))
         pid = extract_patient_id(image_path, source, self.config.PATIENT_ID_REGEX)
-        # Fallback: a per-image group id. GroupShuffleSplit then behaves like a row
-        # split, but n_patients == n_images flags that separation was impossible.
-        record["patient_id"] = pid if pid is not None else f"{source}:img:{len(image_path)}:{os.path.basename(image_path)}"
+        record["patient_id"] = (
+            pid
+            if pid is not None
+            else f"{source}:img:{len(image_path)}:{os.path.basename(image_path)}"
+        )
         record["has_patient_id"] = pid is not None
         return record
 
@@ -99,12 +94,15 @@ class LargeScaleDatasetLoader:
                 continue
 
             images = [
-                f for f in os.listdir(class_path)
+                f
+                for f in os.listdir(class_path)
                 if os.path.splitext(f)[1].lower() in IMAGE_EXTS
             ]
             for img_name in images:
                 records.append(
-                    self._make_record(os.path.join(class_path, img_name), cell_type, "matek19")
+                    self._make_record(
+                        os.path.join(class_path, img_name), cell_type, "matek19"
+                    )
                 )
             if images:
                 cancer_label, _ = self.mapper.CELL_TO_CANCER.get(cell_type, (0, 0.5))
@@ -116,11 +114,13 @@ class LargeScaleDatasetLoader:
         if skipped:
             print(f"  Skipped {len(skipped)} unrecognised dirs: {skipped}")
         if not records:
-            print("  WARNING: no records loaded from Matek-19.")
+            print("  note: no Matek images found")
             return pd.DataFrame()
 
         df = pd.DataFrame(records)
-        print(f"  Matek-19 total: {len(df):,} images across {df['cell_type'].nunique()} cell types")
+        print(
+            f"  Matek-19 total: {len(df):,} images across {df['cell_type'].nunique()} cell types"
+        )
         return df
 
     def load_pbc(self, path: str) -> pd.DataFrame:
@@ -128,8 +128,12 @@ class LargeScaleDatasetLoader:
         if not os.path.exists(path):
             return pd.DataFrame()
         pbc_to_matek = {
-            "basophil": "BAS", "eosinophil": "EOS", "lymphocyte": "LYT",
-            "monocyte": "MON", "neutrophil": "NGS", "ig": "MYO",
+            "basophil": "BAS",
+            "eosinophil": "EOS",
+            "lymphocyte": "LYT",
+            "monocyte": "MON",
+            "neutrophil": "NGS",
+            "ig": "MYO",
         }
         records = []
         for class_dir in sorted(os.listdir(path)):
@@ -144,7 +148,9 @@ class LargeScaleDatasetLoader:
             for img_name in os.listdir(class_path):
                 if os.path.splitext(img_name)[1].lower() in IMAGE_EXTS:
                     records.append(
-                        self._make_record(os.path.join(class_path, img_name), cell_type, "pbc")
+                        self._make_record(
+                            os.path.join(class_path, img_name), cell_type, "pbc"
+                        )
                     )
         df = pd.DataFrame(records)
         print(f"  PBC total: {len(df):,} images")
@@ -155,13 +161,34 @@ class LargeScaleDatasetLoader:
         if not os.path.exists(path):
             return pd.DataFrame()
         bm_to_matek = {
-            "myb": "MYB", "myeloblast": "MYB", "pmo": "PMO", "promyelocyte": "PMO",
-            "myo": "MYO", "myelocyte": "MYO", "mmz": "MMZ", "metamyelocyte": "MMZ",
-            "ngb": "NGB", "band": "NGB", "ngs": "NGS", "segmented": "NGS",
-            "eos": "EOS", "eosinophil": "EOS", "bas": "BAS", "basophil": "BAS",
-            "mon": "MON", "monocyte": "MON", "lyt": "LYT", "lymphocyte": "LYT",
-            "lya": "LYA", "ebo": "EBO", "erythroblast": "EBO", "ksc": "KSC",
-            "smudge": "KSC", "mob": "MOB", "monoblast": "MOB", "pmb": "PMB",
+            "myb": "MYB",
+            "myeloblast": "MYB",
+            "pmo": "PMO",
+            "promyelocyte": "PMO",
+            "myo": "MYO",
+            "myelocyte": "MYO",
+            "mmz": "MMZ",
+            "metamyelocyte": "MMZ",
+            "ngb": "NGB",
+            "band": "NGB",
+            "ngs": "NGS",
+            "segmented": "NGS",
+            "eos": "EOS",
+            "eosinophil": "EOS",
+            "bas": "BAS",
+            "basophil": "BAS",
+            "mon": "MON",
+            "monocyte": "MON",
+            "lyt": "LYT",
+            "lymphocyte": "LYT",
+            "lya": "LYA",
+            "ebo": "EBO",
+            "erythroblast": "EBO",
+            "ksc": "KSC",
+            "smudge": "KSC",
+            "mob": "MOB",
+            "monoblast": "MOB",
+            "pmb": "PMB",
         }
         records = []
         for root, _, files in os.walk(path):
@@ -169,10 +196,14 @@ class LargeScaleDatasetLoader:
             if not images:
                 continue
             dir_name = os.path.basename(root).lower()
-            cell_type = next((v for k, v in bm_to_matek.items() if k in dir_name), "NGS")
+            cell_type = next(
+                (v for k, v in bm_to_matek.items() if k in dir_name), "NGS"
+            )
             for img_name in images:
                 records.append(
-                    self._make_record(os.path.join(root, img_name), cell_type, "bone_marrow")
+                    self._make_record(
+                        os.path.join(root, img_name), cell_type, "bone_marrow"
+                    )
                 )
         df = pd.DataFrame(records)
         print(f"  Bone Marrow total: {len(df):,} images")
@@ -213,40 +244,30 @@ class LargeScaleDatasetLoader:
             if count:
                 print(f"  {name:12s}: {count:6,}  ({count / len(df) * 100:.1f}%)")
         present = sorted(df["cancer_label"].unique().tolist())
-        missing = [Config.CANCER_CLASSES[i] for i in range(Config.NUM_CANCER) if i not in present]
+        missing = [
+            Config.CANCER_CLASSES[i]
+            for i in range(Config.NUM_CANCER)
+            if i not in present
+        ]
         if missing:
-            print(f"  NOTE: classes absent from the loaded data: {missing}")
-            print("        A 7-class claim cannot be supported without these.")
+            print(f"  note: missing classes in this export: {missing}")
         print(f"Cell types present : {df['cell_type'].nunique()}")
         print(f"Sources            : {dict(Counter(df['source']))}")
         return df
 
 
-# --------------------------------------------------------------------------
-# Splitting
-# --------------------------------------------------------------------------
 def split_by_patient(
     df: pd.DataFrame,
     config: Config,
 ) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """Patient-disjoint train/val/test split.
-
-    Uses GroupShuffleSplit on ``patient_id`` so that every cell from a patient
-    stays within a single split. Falls back transparently (with a printed
-    warning) to the per-image grouping when no patient ids were recoverable.
-    """
     groups = df["patient_id"].to_numpy()
     n_patients = df["patient_id"].nunique()
     id_coverage = float(df["has_patient_id"].mean())
 
     if id_coverage < 1.0:
         print(
-            f"\n[WARNING] Patient ids recovered for {id_coverage * 100:.1f}% of images "
-            f"(set Config.PATIENT_ID_REGEX to match your filenames).\n"
-            f"          {n_patients:,} groups over {len(df):,} images. Where ids are "
-            f"missing, each image is its own group and true patient-level separation "
-            f"cannot be guaranteed for those rows. This limitation is recorded in "
-            f"dataset_stats.json."
+            f"warning: patient ids on {id_coverage * 100:.1f}% of rows "
+            f"({n_patients:,} groups / {len(df):,} images)"
         )
 
     idx = np.arange(len(df))
@@ -265,7 +286,6 @@ def split_by_patient(
     val_df = df.iloc[val_idx].reset_index(drop=True)
     test_df = df.iloc[test_idx].reset_index(drop=True)
 
-    # Hard assertion: no patient may straddle splits.
     _assert_disjoint(train_df, val_df, test_df)
 
     print(
@@ -286,10 +306,6 @@ def subsample_splits_by_patient(
     fraction: float,
     config: Config,
 ) -> Tuple[pd.DataFrame, pd.DataFrame]:
-    """Keep ``fraction`` of train/val patients (stratified by cancer label).
-
-    The test split is never subsampled so every model sees the same holdout.
-    """
     if fraction is None or fraction >= 1.0:
         return train_df, val_df
     fraction = float(fraction)
@@ -306,7 +322,9 @@ def subsample_splits_by_patient(
         )
         chosen = []
         for label in sorted(by_patient["cancer_label"].unique()):
-            pool = by_patient.loc[by_patient["cancer_label"] == label, "patient_id"].tolist()
+            pool = by_patient.loc[
+                by_patient["cancer_label"] == label, "patient_id"
+            ].tolist()
             n = max(1, int(round(len(pool) * fraction)))
             n = min(n, len(pool))
             chosen.extend(rng.choice(pool, size=n, replace=False).tolist())
@@ -346,13 +364,6 @@ def build_balanced_eval(
     per_class: Optional[int] = None,
     seed: Optional[int] = None,
 ) -> pd.DataFrame:
-    """Down-sample the test split to an (approximately) balanced multi-class set.
-
-    The natural test split is dominated by the Healthy proxy; macro metrics on it
-    are unstable. This produces a class-balanced view so that per-class precision/
-    recall/F1 are meaningful. Classes that are simply absent from the data cannot
-    be conjured -- they are reported as missing instead of silently dropped.
-    """
     seed = config.SEED if seed is None else seed
     rng = np.random.default_rng(seed)
     counts = test_df["cancer_label"].value_counts().to_dict()
@@ -364,21 +375,24 @@ def build_balanced_eval(
     for c in present:
         rows = test_df[test_df["cancer_label"] == c]
         take = min(per_class, len(rows))
-        parts.append(rows.sample(n=take, random_state=int(rng.integers(0, 2**31 - 1))))
+        parts.append(
+            rows.sample(n=take, random_state=int(rng.integers(0, 2**31 - 1)))
+        )
     balanced = pd.concat(parts, ignore_index=True)
 
-    missing = [Config.CANCER_CLASSES[i] for i in range(config.NUM_CANCER) if i not in present]
+    missing = [
+        Config.CANCER_CLASSES[i] for i in range(config.NUM_CANCER) if i not in present
+    ]
     print(
         f"\nBalanced eval set: {len(balanced):,} images, {per_class} per class, "
         f"{len(present)}/{config.NUM_CANCER} classes present."
     )
     if missing:
-        print(f"  Absent classes (NOT evaluated, do not claim them): {missing}")
+        print(f"  missing from balanced eval: {missing}")
     return balanced.sample(frac=1, random_state=seed).reset_index(drop=True)
 
 
 def export_dataset_stats(splits: Dict[str, pd.DataFrame], config: Config) -> str:
-    """Write per-split, per-class, per-patient counts to a JSON artefact."""
     config.create_dirs()
     stats = {"classes": config.CANCER_CLASSES, "splits": {}}
     for name, df in splits.items():
@@ -403,44 +417,51 @@ def export_dataset_stats(splits: Dict[str, pd.DataFrame], config: Config) -> str
         }
         if "label_source" in df.columns:
             stats["splits"][name]["label_source_counts"] = {
-                k: int(v) for k, v in df["label_source"].value_counts().to_dict().items()
+                k: int(v)
+                for k, v in df["label_source"].value_counts().to_dict().items()
             }
     path = os.path.join(config.METRICS_DIR, "dataset_stats.json")
     with open(path, "w") as handle:
         json.dump(stats, handle, indent=2)
-    print(f"Saved dataset transparency stats -> {path}")
+    print(f"wrote {path}")
     return path
 
 
-# --------------------------------------------------------------------------
-# Dataset
-# --------------------------------------------------------------------------
+
 class CellDataset(Dataset):
-    def __init__(self, df: pd.DataFrame, config: Config, augment: bool = True, homologator=None):
+    def __init__(
+        self, df: pd.DataFrame, config: Config, augment: bool = True, homologator=None
+    ):
         self.df = df.reset_index(drop=True)
         self.config = config
         self.augment = augment
         self.homologator = homologator
         if augment:
-            self.transform = transforms.Compose([
-                transforms.Resize((config.IMAGE_SIZE + 16, config.IMAGE_SIZE + 16)),
-                transforms.RandomCrop(config.IMAGE_SIZE),
-                transforms.RandomHorizontalFlip(0.5),
-                transforms.RandomVerticalFlip(0.3),
-                transforms.RandomRotation(30),
-                transforms.ColorJitter(brightness=0.3, contrast=0.3, saturation=0.2, hue=0.1),
-                transforms.RandomAffine(degrees=0, translate=(0.1, 0.1)),
-                transforms.RandomGrayscale(p=0.05),
-                transforms.ToTensor(),
-                transforms.Normalize(IMAGENET_MEAN, IMAGENET_STD),
-                transforms.RandomErasing(p=0.2, scale=(0.02, 0.15)),
-            ])
+            self.transform = transforms.Compose(
+                [
+                    transforms.Resize((config.IMAGE_SIZE + 16, config.IMAGE_SIZE + 16)),
+                    transforms.RandomCrop(config.IMAGE_SIZE),
+                    transforms.RandomHorizontalFlip(0.5),
+                    transforms.RandomVerticalFlip(0.3),
+                    transforms.RandomRotation(30),
+                    transforms.ColorJitter(
+                        brightness=0.3, contrast=0.3, saturation=0.2, hue=0.1
+                    ),
+                    transforms.RandomAffine(degrees=0, translate=(0.1, 0.1)),
+                    transforms.RandomGrayscale(p=0.05),
+                    transforms.ToTensor(),
+                    transforms.Normalize(IMAGENET_MEAN, IMAGENET_STD),
+                    transforms.RandomErasing(p=0.2, scale=(0.02, 0.15)),
+                ]
+            )
         else:
-            self.transform = transforms.Compose([
-                transforms.Resize((config.IMAGE_SIZE, config.IMAGE_SIZE)),
-                transforms.ToTensor(),
-                transforms.Normalize(IMAGENET_MEAN, IMAGENET_STD),
-            ])
+            self.transform = transforms.Compose(
+                [
+                    transforms.Resize((config.IMAGE_SIZE, config.IMAGE_SIZE)),
+                    transforms.ToTensor(),
+                    transforms.Normalize(IMAGENET_MEAN, IMAGENET_STD),
+                ]
+            )
 
     def __len__(self):
         return len(self.df)
@@ -465,12 +486,13 @@ class CellDataset(Dataset):
             "severity": torch.tensor(row["severity"], dtype=torch.long),
             "prognosis": torch.tensor(row["prognosis"], dtype=torch.long),
             "condition": torch.tensor(row["condition_vector"], dtype=torch.float32),
-            "cancer_confidence": torch.tensor(row["cancer_confidence"], dtype=torch.float32),
+            "cancer_confidence": torch.tensor(
+                row["cancer_confidence"], dtype=torch.float32
+            ),
         }
 
 
 def find_image_root(base_path: str) -> str:
-    """Locate the directory that actually contains the cell-type subfolders."""
     matek_codes = {c.lower() for c in Config.MATEK_CLASSES}
     best_path, best_score = base_path, 0
     if not os.path.exists(base_path):
@@ -483,10 +505,14 @@ def find_image_root(base_path: str) -> str:
             if d_lower[:3] in matek_codes or any(c in d_lower for c in matek_codes):
                 score += 1
             try:
-                if sum(
-                    1 for f in os.listdir(subdir)
-                    if os.path.splitext(f)[1].lower() in IMAGE_EXTS
-                ) > 5:
+                if (
+                    sum(
+                        1
+                        for f in os.listdir(subdir)
+                        if os.path.splitext(f)[1].lower() in IMAGE_EXTS
+                    )
+                    > 5
+                ):
                     image_subdirs += 1
             except (PermissionError, FileNotFoundError):
                 pass
@@ -498,10 +524,13 @@ def find_image_root(base_path: str) -> str:
 
 
 def compute_class_weights(train_df: pd.DataFrame, config: Config) -> np.ndarray:
-    """Inverse-frequency class weights, capped to avoid exploding the loss."""
     counts = np.array(
         [(train_df["cancer_label"] == i).sum() for i in range(config.NUM_CANCER)],
         dtype=np.float64,
     )
     weights = counts.sum() / (config.NUM_CANCER * np.maximum(counts, 1.0))
     return np.minimum(weights, config.CLASS_WEIGHT_CAP)
+
+
+def class_weights_for_loss(weights, config):
+    return weights if config.USE_CLASS_WEIGHTED_LOSS else None

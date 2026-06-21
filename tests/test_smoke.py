@@ -1,10 +1,4 @@
-"""Offline smoke test.
 
-Runs the whole pipeline on synthetic tensors so that continuous integration can
-verify the code paths (forward, invertible backward, training step, calibration,
-ablation variants, baselines, Grad-CAM, robustness, inverse analysis) without any
-dataset download or GPU. Real experiments live behind `python run.py train`.
-"""
 
 import os
 import sys

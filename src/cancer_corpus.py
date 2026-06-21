@@ -1,9 +1,4 @@
-"""Direct diagnosis-labelled images (folder name = cancer subtype).
 
-Used alongside the Matek morphology pipeline so every one of the seven headline
-classes can actually appear in train/val/test. C-NMC gives real ALL vs healthy;
-Matek + bone marrow fill AML/CML/MDS/MPN through morphology when needed.
-"""
 
 import os
 import re
@@ -13,17 +8,33 @@ import pandas as pd
 
 from .config import Config
 from .data import IMAGE_EXTS, extract_patient_id
-from .labels import BiologicalMapper
+from .labels import LabelMapper
 
-# folder / filename token -> index in Config.CANCER_CLASSES
 FOLDER_TO_CANCER: Dict[str, int] = {
-    "healthy": 0, "normal": 0, "benign": 0, "hem": 0, "h": 0, "negative": 0,
-    "aml": 1, "acute_myeloid": 1, "myeloblast": 1,
-    "cml": 2, "chronic_myeloid": 2,
-    "all": 3, "acute_lymphoblastic": 3, "lymphoblast": 3, "early": 3, "pre": 3, "pro": 3,
-    "cll": 4, "chronic_lymphocytic": 4,
-    "mds": 5, "myelodysplastic": 5, "dysplastic": 5,
-    "mpn": 6, "myeloproliferative": 6,
+    "healthy": 0,
+    "normal": 0,
+    "benign": 0,
+    "hem": 0,
+    "h": 0,
+    "negative": 0,
+    "aml": 1,
+    "acute_myeloid": 1,
+    "myeloblast": 1,
+    "cml": 2,
+    "chronic_myeloid": 2,
+    "all": 3,
+    "acute_lymphoblastic": 3,
+    "lymphoblast": 3,
+    "early": 3,
+    "pre": 3,
+    "pro": 3,
+    "cll": 4,
+    "chronic_lymphocytic": 4,
+    "mds": 5,
+    "myelodysplastic": 5,
+    "dysplastic": 5,
+    "mpn": 6,
+    "myeloproliferative": 6,
 }
 
 
@@ -48,13 +59,20 @@ def _cnmc_patient_id(filename: str) -> Optional[str]:
 class CancerCorpusLoader:
     def __init__(self, config: Config):
         self.config = config
-        self.mapper = BiologicalMapper()
+        self.mapper = LabelMapper()
 
-    def _record_from_diagnosis(self, path: str, cancer_idx: int, source: str, cell_type: str = "UNK"):
+    def _record_from_diagnosis(
+        self, path: str, cancer_idx: int, source: str, cell_type: str = "UNK"
+    ):
         if cell_type == "UNK":
-            # pick a morphology proxy so auxiliary heads still have targets
             proxy = {
-                0: "NGS", 1: "MYB", 2: "PMO", 3: "LYA", 4: "LYA", 5: "EBO", 6: "BAS",
+                0: "NGS",
+                1: "MYB",
+                2: "PMO",
+                3: "LYA",
+                4: "LYA",
+                5: "EBO",
+                6: "BAS",
             }[cancer_idx]
             cell_type = proxy
         base = self.mapper.derived_labels(cell_type)
@@ -63,7 +81,9 @@ class CancerCorpusLoader:
         base["image_path"] = path
         base["cell_type"] = cell_type
         base["source"] = source
-        pid = extract_patient_id(path, source, self.config.CNMC_PATIENT_REGEX or self.config.PATIENT_ID_REGEX)
+        pid = extract_patient_id(
+            path, source, self.config.CNMC_PATIENT_REGEX or self.config.PATIENT_ID_REGEX
+        )
         if pid is None:
             pid = _cnmc_patient_id(os.path.basename(path))
         base["patient_id"] = pid or f"{source}:img:{os.path.basename(path)}"
@@ -89,7 +109,6 @@ class CancerCorpusLoader:
                     continue
                 path = os.path.join(dirpath, fname)
                 if cancer_idx is None:
-                    # C-NMC filenames: 123_1_0_all.bmp
                     low = fname.lower()
                     if "_all." in low or low.endswith("_all"):
                         cancer_idx = 3
@@ -114,8 +133,9 @@ class CancerCorpusLoader:
         return df
 
     @staticmethod
-    def merge_with_morphology(corpus_df: pd.DataFrame, morph_df: pd.DataFrame) -> pd.DataFrame:
-        """Prefer diagnosis labels; use morphology rows to cover missing classes."""
+    def merge_with_morphology(
+        corpus_df: pd.DataFrame, morph_df: pd.DataFrame
+    ) -> pd.DataFrame:
         if morph_df is None or not len(morph_df):
             if corpus_df is not None and len(corpus_df):
                 return corpus_df.copy()

@@ -1,22 +1,9 @@
-"""Classification losses.
-
-A single label-smoothing focal loss is shared by the model and by every baseline
-so that the comparison in src/baselines.py is fair by construction: identical
-objective, identical class weighting, identical smoothing.
-"""
-
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
 
-class LabelSmoothingFocalLoss(nn.Module):
-    """Focal loss with label smoothing and optional per-class weights.
-
-    gamma down-weights easy examples (focal term); smoothing softens the target;
-    class_weights handle the residual imbalance after sampling.
-    """
-
+class FocalLoss(nn.Module):
     def __init__(self, num_classes, smoothing=0.1, gamma=2.0, class_weights=None):
         super().__init__()
         self.num_classes = num_classes

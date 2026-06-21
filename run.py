@@ -1,27 +1,3 @@
-"""Command-line entry point for the Inverse AI Diagnoser pipeline.
-
-Subcommands
------------
-    smoke        offline self-test on synthetic tensors (no data, no download)
-    train        train the full model with patient-level splits + honest eval
-    baselines    train fairly-tuned ResNet/EfficientNet comparators
-    ablation     YOLO+CNN / CNN+CINN / YOLO+CINN / Full with significance tests
-    benchmark    compute-cost (params / FLOPs / latency) comparison
-    inverse      backward-sampling and counterfactual analysis (needs a checkpoint)
-    explain      Grad-CAM (+ optional SHAP) saliency (needs a checkpoint)
-    robustness   image-degradation stress tests (needs a checkpoint)
-    external     evaluate a checkpoint on an independent dataset directory
-
-Examples
---------
-    python run.py smoke
-    python run.py train
-    python run.py baselines --models resnet50 efficientnet_b0
-    python run.py ablation
-    python run.py inverse --checkpoint results_v5/models/best_model.pth
-    python run.py external --path /data/other_hospital --checkpoint results_v5/models/best_model.pth
-"""
-
 import os
 import sys
 import argparse
@@ -31,37 +7,48 @@ import pandas as pd
 import torch
 from torch.utils.data import DataLoader, Dataset, WeightedRandomSampler
 
-# Make matplotlib writable and seed everything before heavy imports use them.
-from src.config import Config, configure_matplotlib_cache, set_global_seed, dump_run_config
+from src.config import (
+    Config,
+    configure_matplotlib_cache,
+    set_global_seed,
+    dump_run_config,
+)
 
 configure_matplotlib_cache()
 
 from src.data import (
-    LargeScaleDatasetLoader, CellDataset, split_by_patient, build_balanced_eval,
-    export_dataset_stats, find_image_root, compute_class_weights,
+    DatasetLoader,
+    CellDataset,
+    split_by_patient,
+    build_balanced_eval,
+    export_dataset_stats,
+    find_image_root,
+    compute_class_weights,
+    class_weights_for_loss,
     subsample_splits_by_patient,
 )
-from src.experiment import ExperimentBundle, run_unified_experiment
-from src.models import CompleteDiagnosticModelV5
-from src.train import TrainerV5
-from src.labels import BiologicalMapper, MORPHOLOGY_PRIOR_DIM
+from src.experiment import DataBundle, run_experiment
+from src.models import DiagnosticModel
+from src.train import Trainer
+from src.labels import LabelMapper, MORPHOLOGY_PRIOR_DIM
 
 
-# --------------------------------------------------------------------------
-# Real-data loaders
-# --------------------------------------------------------------------------
 def build_dataloaders(config: Config):
-    from src.homologate import SourceHomologator
+    from src.homologate import Homologator
     from src.cancer_corpus import CancerCorpusLoader
 
     config.create_dirs()
 
-    loader = LargeScaleDatasetLoader(config)
+    loader = DatasetLoader(config)
     matek_root = find_image_root(config.MATEK_PATH)
     bone = config.BONE_MARROW_PATH if os.path.exists(config.BONE_MARROW_PATH) else None
-    morph_df = loader.create_combined_dataset(matek_path=matek_root, bone_marrow_path=bone)
+    morph_df = loader.create_combined_dataset(
+        matek_path=matek_root, bone_marrow_path=bone
+    )
     if not len(morph_df):
-        print(f"\nERROR: no morphology data under {config.MATEK_PATH}. Run setup_datasets.py.")
+        print(
+            f"\nERROR: no morphology data under {config.MATEK_PATH}. Run setup_datasets.py."
+        )
         sys.exit(1)
     morph_df["label_source"] = "morphology"
 
@@ -69,26 +56,36 @@ def build_dataloaders(config: Config):
     if config.USE_CANCER_CORPUS and os.path.exists(config.CANCER_CORPUS_PATH):
         corpus_df = CancerCorpusLoader(config).load_cnmc(config.CANCER_CORPUS_PATH)
     elif config.USE_CANCER_CORPUS:
-        print(f"\n[warn] cancer corpus not found at {config.CANCER_CORPUS_PATH}")
-        print("       run: python setup_datasets.py   (downloads C-NMC ALL/hem labels)")
+        print(f"warning: corpus missing at {config.CANCER_CORPUS_PATH}")
+        print("  run: python setup_datasets.py")
 
     df = CancerCorpusLoader.merge_with_morphology(corpus_df, morph_df)
 
     train_df, val_df, test_df = split_by_patient(df, config)
 
     if config.SAMPLE_FRACTION is not None and config.SAMPLE_FRACTION < 1.0:
-        train_df, val_df = subsample_splits_by_patient(train_df, val_df, config.SAMPLE_FRACTION, config)
+        train_df, val_df = subsample_splits_by_patient(
+            train_df, val_df, config.SAMPLE_FRACTION, config
+        )
 
     balanced_df = build_balanced_eval(test_df, config)
 
     homologator = None
     if config.HOMOLOGATE_SOURCES:
-        homologator = SourceHomologator().fit(train_df)
+        homologator = Homologator().fit(train_df)
         homologator.save(os.path.join(config.METRICS_DIR, config.HOMOLOG_STATS))
-        print(f"Homologated {len(homologator.stats)} scanner/stain sources to common RGB space.")
+        print(
+            f"Homologated {len(homologator.stats)} scanner/stain sources to common RGB space."
+        )
 
     export_dataset_stats(
-        {"train": train_df, "val": val_df, "test": test_df, "balanced_test": balanced_df}, config
+        {
+            "train": train_df,
+            "val": val_df,
+            "test": test_df,
+            "balanced_test": balanced_df,
+        },
+        config,
     )
 
     class_weights = compute_class_weights(train_df, config)
@@ -97,12 +94,13 @@ def build_dataloaders(config: Config):
         n = int((train_df["cancer_label"] == i).sum())
         print(f"  {name:8s}: {n:7d} samples  weight={class_weights[i]:.3f}")
 
-    # Multiprocess loaders break on some macOS/sandbox setups (torch shm).
     nw = 0 if sys.platform.startswith(("win", "darwin")) else 2
     if config.USE_WEIGHTED_SAMPLER:
         sample_weights = class_weights[train_df["cancer_label"].to_numpy()]
         sampler = WeightedRandomSampler(
-            torch.as_tensor(sample_weights, dtype=torch.double), len(sample_weights), replacement=True
+            torch.as_tensor(sample_weights, dtype=torch.double),
+            len(sample_weights),
+            replacement=True,
         )
         train_kwargs = {"sampler": sampler}
     else:
@@ -111,19 +109,27 @@ def build_dataloaders(config: Config):
     def mk(dataframe, augment, **kw):
         return DataLoader(
             CellDataset(dataframe, config, augment=augment, homologator=homologator),
-            batch_size=config.BATCH_SIZE, num_workers=nw, pin_memory=True, **kw,
+            batch_size=config.BATCH_SIZE,
+            num_workers=nw,
+            pin_memory=True,
+            **kw,
         )
 
     train_loader = mk(train_df, True, **train_kwargs)
     val_loader = mk(val_df, False, shuffle=False)
     test_loader = mk(test_df, False, shuffle=False)
     balanced_loader = mk(balanced_df, False, shuffle=False)
-    eval_loader = balanced_loader if config.PRIMARY_EVAL_SPLIT == "balanced_test" else test_loader
+    eval_loader = (
+        balanced_loader if config.PRIMARY_EVAL_SPLIT == "balanced_test" else test_loader
+    )
 
     splits = {
-        "train": train_df, "val": val_df, "test": test_df, "balanced_test": balanced_df,
+        "train": train_df,
+        "val": val_df,
+        "test": test_df,
+        "balanced_test": balanced_df,
     }
-    bundle = ExperimentBundle(
+    bundle = DataBundle(
         train_loader=train_loader,
         val_loader=val_loader,
         test_loader=test_loader,
@@ -134,25 +140,11 @@ def build_dataloaders(config: Config):
     return bundle
 
 
-def build_dataloaders_legacy(config: Config):
-    """Backward-compatible tuple return for commands that unpack loaders directly."""
-    b = build_dataloaders(config)
-    return b.train_loader, b.val_loader, b.test_loader, b.eval_loader, b.class_weights
-
-
-def _cw_tensor(class_weights, config):
-    return class_weights if config.USE_CLASS_WEIGHTED_LOSS else None
-
-
-# --------------------------------------------------------------------------
-# Synthetic loaders for the offline smoke test
-# --------------------------------------------------------------------------
 class _SyntheticDataset(Dataset):
     def __init__(self, n, config):
         self.n = n
         self.config = config
         rng = np.random.default_rng(config.SEED)
-        # Cover every cancer class so metrics and the flow exercise all labels.
         self.cells = rng.choice(config.MATEK_CLASSES, size=n)
 
     def __len__(self):
@@ -160,7 +152,7 @@ class _SyntheticDataset(Dataset):
 
     def __getitem__(self, i):
         cell = str(self.cells[i])
-        lab = BiologicalMapper.derived_labels(cell)
+        lab = LabelMapper.derived_labels(cell)
         image = torch.randn(3, self.config.IMAGE_SIZE, self.config.IMAGE_SIZE)
         return {
             "image": image,
@@ -171,14 +163,14 @@ class _SyntheticDataset(Dataset):
             "severity": torch.tensor(lab["severity"], dtype=torch.long),
             "prognosis": torch.tensor(lab["prognosis"], dtype=torch.long),
             "condition": torch.tensor(lab["condition_vector"], dtype=torch.float32),
-            "cancer_confidence": torch.tensor(lab["cancer_confidence"], dtype=torch.float32),
+            "cancer_confidence": torch.tensor(
+                lab["cancer_confidence"], dtype=torch.float32
+            ),
         }
 
 
 def cmd_smoke(config: Config):
-    """Exercise every code path on tiny synthetic tensors; no data/download."""
-    print("=" * 60 + "\nSMOKE TEST (synthetic data, no download)\n" + "=" * 60)
-    # Never pollute real results: route every artefact to results_smoke/.
+    print("smoke test (synthetic data)")
     Config.RESULTS_DIR = os.path.join(Config.BASE_DIR, "results_smoke")
     Config.MODEL_DIR = os.path.join(Config.RESULTS_DIR, "models")
     Config.PLOTS_DIR = os.path.join(Config.RESULTS_DIR, "plots")
@@ -192,7 +184,7 @@ def cmd_smoke(config: Config):
     config.NN_WARMUP_EPOCHS = 1
     config.EARLY_STOP_PATIENCE = 5
     config.IMAGE_SIZE = 64
-    config.CINN_NUM_COUPLING = 4
+    config.FLOW_LAYERS = 4
     config.BOOTSTRAP_RESAMPLES = 200
 
     def mk(n, augment=False, shuffle=False):
@@ -200,13 +192,13 @@ def cmd_smoke(config: Config):
 
     train_loader, val_loader, test_loader = mk(48, shuffle=True), mk(24), mk(24)
 
-    from src import calibration, stats, inverse, explain, robustness
+    from src import calibration, stats, explain, robustness
+    from src.inverse import run_inverse
     from src.baselines import build_baseline, _infer
     from src.models import VARIANTS
 
-    # 1) full model forward + invertibility round-trip
-    print("\n[1/6] model forward + inverse round-trip")
-    model = CompleteDiagnosticModelV5(config, variant="full")
+    print("model forward + flow inverse")
+    model = DiagnosticModel(config, variant="full")
     batch = next(iter(test_loader))
     out = model(batch["image"], cancer_labels=batch["cancer"])
     x = out["trunk"]
@@ -214,55 +206,49 @@ def cmd_smoke(config: Config):
     x_hat = model.flow.inverse(z, batch["cancer"])
     recon = (x - x_hat).abs().mean().item()
     assert recon < 1e-3, f"flow not invertible (recon err {recon:.2e})"
-    print(f"      reconstruction error = {recon:.2e}  (OK, < 1e-3)")
+    print(f"  recon err {recon:.2e}")
     samples = model.flow.sample(0, n=5)
     assert samples.shape == (5, config.TRUNK_DIM)
-    print(f"      conditional sample shape = {tuple(samples.shape)}  (OK)")
 
-    # 2) a short training run (no leakage: model never sees the label as input)
-    print("\n[2/6] full-model training (2 epochs)")
-    trainer = TrainerV5(model, config, cancer_class_weights=None)
+    print("train 2 epochs")
+    trainer = Trainer(model, config, cancer_class_weights=None)
     trainer.train(train_loader, val_loader)
     metrics, store, ci, cal = trainer.finalize(val_loader, test_loader)
-    print(f"      test acc CI = {stats.format_ci(ci['accuracy'])}")
-    print(f"      ECE before/after = {cal['ece_before']:.3f}/{cal['ece_after']:.3f}, T={cal['temperature']:.2f}")
+    print(f"  test acc {stats.format_ci(ci['accuracy'])}")
+    print(f"  ECE {cal['ece_before']:.3f} -> {cal['ece_after']:.3f}, T={cal['temperature']:.2f}")
 
-    # 3) every ablation variant builds and forwards
-    print("\n[3/6] ablation variants forward")
+    print("ablation variants")
     for v in VARIANTS:
-        m = CompleteDiagnosticModelV5(config, variant=v)
+        m = DiagnosticModel(config, variant=v)
         o = m(batch["image"], cancer_labels=batch["cancer"])
         assert o["cancer_logits"].shape == (batch["image"].size(0), config.NUM_CANCER)
-        print(f"      {v:10s} -> OK (flow={m.use_flow})")
+        print(f"  {v} ok")
 
-    # 4) baseline builds, one inference
-    print("\n[4/6] baseline build + inference")
+    print("baseline")
     base = build_baseline("resnet18", config)
     preds, labels = _infer(base, test_loader, config.DEVICE)
-    print(f"      resnet18 produced {len(preds)} predictions (OK)")
+    print(f"  resnet18: {len(preds)} preds")
 
-    # 5) explain (Grad-CAM) + robustness (one perturbation)
-    print("\n[5/6] Grad-CAM + robustness")
+    print("gradcam + robustness")
     explain.run_gradcam(model, test_loader, config, n_images=4)
-    acc, f1 = robustness.evaluate_under(model, test_loader, config,
-                                        robustness._gaussian_noise, 0.1, max_batches=2)
-    print(f"      perturbed acc={acc:.3f} macroF1={f1:.3f} (OK)")
+    acc, f1 = robustness.evaluate_under(
+        model, test_loader, config, robustness._gaussian_noise, 0.1, max_batches=2
+    )
+    print(f"  noisy acc={acc:.3f} f1={f1:.3f}")
 
-    # 6) inverse analysis end-to-end
-    print("\n[6/6] inverse analysis")
-    inv, cf = inverse.run_inverse_analysis(model, test_loader, config, per_class=20)
-    print(f"      invertibility mean recon err={inv['mean_reconstruction_error']:.2e}")
+    print("inverse analysis")
+    inv, cf = run_inverse(model, test_loader, config, per_class=20)
+    print(f"  mean recon err={inv['mean_reconstruction_error']:.2e}")
 
-    print("\n" + "=" * 60 + "\nSMOKE TEST PASSED\n" + "=" * 60)
+    print("smoke test passed")
 
 
-# --------------------------------------------------------------------------
-# Data-backed commands
-# --------------------------------------------------------------------------
 def cmd_train(config):
     bundle = build_dataloaders(config)
-    model = CompleteDiagnosticModelV5(config, variant="full")
-    trainer = TrainerV5(model, config, cancer_class_weights=_cw_tensor(bundle.class_weights, config))
+    model = DiagnosticModel(config, variant="full")
+    trainer = Trainer(
+        model, config, cancer_class_weights=class_weights_for_loss(bundle.class_weights, config)
+    )
     trainer.train(bundle.train_loader, bundle.val_loader)
     print(f"\nPrimary eval ({config.PRIMARY_EVAL_SPLIT}):")
     trainer.finalize(bundle.val_loader, bundle.eval_loader)
@@ -273,8 +259,12 @@ def cmd_baselines(config, names):
 
     bundle = build_dataloaders(config)
     run_baselines(
-        bundle.train_loader, bundle.val_loader, bundle.eval_loader, config,
-        class_weights=_cw_tensor(bundle.class_weights, config), names=tuple(names),
+        bundle.train_loader,
+        bundle.val_loader,
+        bundle.eval_loader,
+        config,
+        class_weights=class_weights_for_loss(bundle.class_weights, config),
+        names=tuple(names),
     )
 
 
@@ -283,20 +273,22 @@ def cmd_ablation(config):
 
     bundle = build_dataloaders(config)
     run_ablation(
-        bundle.train_loader, bundle.val_loader, bundle.eval_loader, config,
-        class_weights=_cw_tensor(bundle.class_weights, config),
+        bundle.train_loader,
+        bundle.val_loader,
+        bundle.eval_loader,
+        config,
+        class_weights=class_weights_for_loss(bundle.class_weights, config),
     )
 
 
 def cmd_benchmark(config):
-    from src.benchmark import ArchitectureBenchmark
+    from src.benchmark import Benchmark
 
     bundle = build_dataloaders(config)
-    ArchitectureBenchmark(config).run_all(bundle.eval_loader)
+    Benchmark(config).run_all(bundle.eval_loader)
 
 
 def cmd_experiment(config, sample_fraction=None, skip_ablation=False):
-    """Run full model + baselines + ablation + benchmark on identical data."""
     if sample_fraction is not None:
         config.SAMPLE_FRACTION = sample_fraction
         tag = f"sample{int(sample_fraction * 100)}"
@@ -305,18 +297,20 @@ def cmd_experiment(config, sample_fraction=None, skip_ablation=False):
         config.PLOTS_DIR = os.path.join(config.RESULTS_DIR, "plots")
         config.METRICS_DIR = os.path.join(config.RESULTS_DIR, "metrics")
         config.BENCHMARK_DIR = os.path.join(config.RESULTS_DIR, "benchmarks")
-        # Shorter budget for subsample smoke runs; full NUM_EPOCHS for production.
         if sample_fraction <= 0.25:
             config.NUM_EPOCHS = min(config.NUM_EPOCHS, 12)
             config.BOOTSTRAP_RESAMPLES = min(config.BOOTSTRAP_RESAMPLES, 500)
             config.EARLY_STOP_PATIENCE = 5
 
     config.create_dirs()
-    dump_run_config({"command": "experiment", "sample_fraction": config.SAMPLE_FRACTION})
+    dump_run_config(
+        {"command": "experiment", "sample_fraction": config.SAMPLE_FRACTION}
+    )
 
     bundle = build_dataloaders(config)
-    run_unified_experiment(
-        config, bundle,
+    run_experiment(
+        config,
+        bundle,
         do_train=True,
         do_baselines=True,
         do_ablation=not skip_ablation,
@@ -325,20 +319,22 @@ def cmd_experiment(config, sample_fraction=None, skip_ablation=False):
 
 
 def _load_full(config, checkpoint):
-    model = CompleteDiagnosticModelV5(config, variant="full")
+    model = DiagnosticModel(config, variant="full")
     if checkpoint and os.path.exists(checkpoint):
-        model.load_state_dict(torch.load(checkpoint, map_location=config.DEVICE), strict=False)
+        model.load_state_dict(
+            torch.load(checkpoint, map_location=config.DEVICE), strict=False
+        )
     else:
-        print(f"[warn] checkpoint {checkpoint} not found; using current weights.")
+        print(f"warning: no checkpoint at {checkpoint}")
     return model.to(config.DEVICE)
 
 
 def cmd_inverse(config, checkpoint):
-    from src.inverse import run_inverse_analysis
+    from src.inverse import run_inverse
 
     bundle = build_dataloaders(config)
     model = _load_full(config, checkpoint)
-    run_inverse_analysis(model, bundle.eval_loader, config)
+    run_inverse(model, bundle.eval_loader, config)
 
 
 def cmd_explain(config, checkpoint):
@@ -364,7 +360,6 @@ def cmd_external(config, checkpoint, path):
     evaluate_external(checkpoint, path, config)
 
 
-# --------------------------------------------------------------------------
 def main():
     parser = argparse.ArgumentParser(description="Inverse AI Diagnoser pipeline")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -374,16 +369,26 @@ def main():
     p_base.add_argument("--models", nargs="+", default=["resnet50", "efficientnet_b0"])
     sub.add_parser("ablation")
     sub.add_parser("benchmark")
-    p_exp = sub.add_parser("experiment", help="unified fair comparison (train + baselines + ablation + benchmark)")
-    p_exp.add_argument("--sample", type=float, default=None,
-                       help="subsample train/val patients (e.g. 0.25); results -> results_sample25/")
-    p_exp.add_argument("--skip-ablation", action="store_true", help="skip ablation variants (faster)")
+    p_exp = sub.add_parser("experiment", help="train + baselines + ablation + benchmark")
+    p_exp.add_argument(
+        "--sample",
+        type=float,
+        default=None,
+        help="subsample train/val patients (e.g. 0.25); results -> results_sample25/",
+    )
+    p_exp.add_argument(
+        "--skip-ablation", action="store_true", help="skip ablation variants (faster)"
+    )
     for name in ("inverse", "explain", "robustness"):
         p = sub.add_parser(name)
-        p.add_argument("--checkpoint", default=os.path.join(Config.MODEL_DIR, "best_model.pth"))
+        p.add_argument(
+            "--checkpoint", default=os.path.join(Config.MODEL_DIR, "best_model.pth")
+        )
     p_ext = sub.add_parser("external")
     p_ext.add_argument("--path", required=True)
-    p_ext.add_argument("--checkpoint", default=os.path.join(Config.MODEL_DIR, "best_model.pth"))
+    p_ext.add_argument(
+        "--checkpoint", default=os.path.join(Config.MODEL_DIR, "best_model.pth")
+    )
     args = parser.parse_args()
 
     config = Config()
@@ -403,7 +408,9 @@ def main():
     elif args.command == "benchmark":
         cmd_benchmark(config)
     elif args.command == "experiment":
-        cmd_experiment(config, sample_fraction=args.sample, skip_ablation=args.skip_ablation)
+        cmd_experiment(
+            config, sample_fraction=args.sample, skip_ablation=args.skip_ablation
+        )
     elif args.command == "inverse":
         cmd_inverse(config, args.checkpoint)
     elif args.command == "explain":

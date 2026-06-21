@@ -1,9 +1,3 @@
-"""Per-source colour normalisation so Matek, bone marrow and C-NMC land in one space.
-
-Each scanner/stain has its own RGB statistics. We estimate mean/std per source on the
-train split, then linearly map every source onto a pooled reference before ImageNet norm.
-"""
-
 import json
 import os
 from collections import defaultdict
@@ -15,10 +9,10 @@ from tqdm import tqdm
 from .data import IMAGE_EXTS
 
 
-class SourceHomologator:
+class Homologator:
     def __init__(self, max_pixels_per_source=500_000):
         self.max_pixels = max_pixels_per_source
-        self.stats = {}       # source -> {mean: [3], std: [3]}
+        self.stats = {}
         self.ref_mean = None
         self.ref_std = None
 
@@ -34,18 +28,26 @@ class SourceHomologator:
                 if budget <= 0:
                     break
                 try:
-                    arr = np.asarray(Image.open(path).convert("RGB"), dtype=np.float32) / 255.0
+                    arr = (
+                        np.asarray(Image.open(path).convert("RGB"), dtype=np.float32)
+                        / 255.0
+                    )
                 except Exception:
                     continue
                 flat = arr.reshape(-1, 3)
                 take = min(len(flat), budget)
                 if take < len(flat):
-                    idx = np.random.default_rng(42).choice(len(flat), take, replace=False)
+                    idx = np.random.default_rng(42).choice(
+                        len(flat), take, replace=False
+                    )
                     flat = flat[idx]
                 pixels.append(flat)
                 budget -= len(flat)
             if not pixels:
-                self.stats[source] = {"mean": [0.5, 0.5, 0.5], "std": [0.25, 0.25, 0.25]}
+                self.stats[source] = {
+                    "mean": [0.5, 0.5, 0.5],
+                    "std": [0.25, 0.25, 0.25],
+                }
                 continue
             all_px = np.concatenate(pixels, axis=0)
             self.stats[source] = {
@@ -60,7 +62,6 @@ class SourceHomologator:
         return self
 
     def transform_rgb(self, img_rgb, source):
-        """img_rgb: float32 HxWx3 in [0,1]. Returns homologated array."""
         if source not in self.stats:
             return img_rgb
         s = self.stats[source]
@@ -76,8 +77,13 @@ class SourceHomologator:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w") as fh:
             json.dump(
-                {"stats": self.stats, "ref_mean": self.ref_mean.tolist(), "ref_std": self.ref_std.tolist()},
-                fh, indent=2,
+                {
+                    "stats": self.stats,
+                    "ref_mean": self.ref_mean.tolist(),
+                    "ref_std": self.ref_std.tolist(),
+                },
+                fh,
+                indent=2,
             )
 
     @classmethod

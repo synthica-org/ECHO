@@ -1,15 +1,3 @@
-"""External-validation harness: evaluate a trained checkpoint on held-out data.
-
-Generalisation cannot be claimed from the development datasets alone. This module
-loads a saved model and scores it on an independent directory (a different
-hospital export, scanner, or staining protocol) laid out as cell-type subfolders.
-
-Honesty note: unless the external directory ships real diagnostic labels, the
-cancer targets are still the cell-type-derived weak labels, so the result measures
-*morphological transfer*, not diagnostic transfer. That caveat is printed and
-written into the output JSON so it cannot be quietly dropped from the paper.
-"""
-
 import os
 import json
 
@@ -17,34 +5,44 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 from sklearn.metrics import (
-    accuracy_score, f1_score, balanced_accuracy_score, classification_report,
+    accuracy_score,
+    f1_score,
+    balanced_accuracy_score,
+    classification_report,
 )
 
 from .config import Config
-from .data import LargeScaleDatasetLoader, CellDataset, find_image_root
-from .models import CompleteDiagnosticModelV5
-from . import stats as stats_mod
+from .data import DatasetLoader, CellDataset, find_image_root
+from .models import DiagnosticModel
+from . import stats
 
 
-def load_model(checkpoint_path: str, config: Config, variant="full") -> CompleteDiagnosticModelV5:
-    model = CompleteDiagnosticModelV5(config, variant=variant)
+def load_model(checkpoint_path: str, config: Config, variant="full") -> DiagnosticModel:
+    model = DiagnosticModel(config, variant=variant)
     state = torch.load(checkpoint_path, map_location=config.DEVICE)
     model.load_state_dict(state, strict=False)
     return model.to(config.DEVICE)
 
 
 @torch.no_grad()
-def evaluate_external(checkpoint_path: str, external_dir: str, config: Config,
-                      variant="full", batch_size=None) -> dict:
+def evaluate_external(
+    checkpoint_path: str,
+    external_dir: str,
+    config: Config,
+    variant="full",
+    batch_size=None,
+) -> dict:
     config.create_dirs()
     batch_size = batch_size or config.BATCH_SIZE
     model = load_model(checkpoint_path, config, variant).eval()
 
-    loader_builder = LargeScaleDatasetLoader(config)
+    loader_builder = DatasetLoader(config)
     root = find_image_root(external_dir)
     df = loader_builder.load_matek_dataset(root)
     if not len(df):
-        raise RuntimeError(f"no images found under {external_dir} (expected cell-type subfolders)")
+        raise RuntimeError(
+            f"no images found under {external_dir} (expected cell-type subfolders)"
+        )
 
     dataset = CellDataset(df, config, augment=False)
     loader = DataLoader(dataset, batch_size=batch_size, shuffle=False, num_workers=0)
@@ -56,8 +54,9 @@ def evaluate_external(checkpoint_path: str, external_dir: str, config: Config,
         labels.extend(batch["cancer"].numpy())
     preds, labels = np.array(preds), np.array(labels)
 
-    ci = stats_mod.headline_metrics_with_ci(labels, preds, config.BOOTSTRAP_RESAMPLES,
-                                            config.CI_ALPHA, config.SEED)
+    ci = stats.metrics_with_ci(
+        labels, preds, config.BOOTSTRAP_RESAMPLES, config.CI_ALPHA, config.SEED
+    )
     present = sorted(set(labels.tolist()))
     report = {
         "external_dir": external_dir,
@@ -71,15 +70,20 @@ def evaluate_external(checkpoint_path: str, external_dir: str, config: Config,
         "macro_f1": float(f1_score(labels, preds, average="macro", zero_division=0)),
         "balanced_accuracy": float(balanced_accuracy_score(labels, preds)),
         "classification_report": classification_report(
-            labels, preds, labels=list(range(config.NUM_CANCER)),
-            target_names=config.CANCER_CLASSES, output_dict=True, zero_division=0),
+            labels,
+            preds,
+            labels=list(range(config.NUM_CANCER)),
+            target_names=config.CANCER_CLASSES,
+            output_dict=True,
+            zero_division=0,
+        ),
     }
     path = os.path.join(config.METRICS_DIR, "external_validation.json")
     with open(path, "w") as fh:
         json.dump(report, fh, indent=2, default=float)
-    print(f"External validation on {external_dir}:")
-    print(f"  accuracy  : {stats_mod.format_ci(ci['accuracy'])}")
-    print(f"  macro-F1  : {stats_mod.format_ci(ci['macro_f1'])}")
-    print(f"  NOTE: labels are weak (cell-type-derived); this is morphological transfer.")
-    print(f"  Saved -> {path}")
+    print(f"external eval on {external_dir}:")
+    print(f"  accuracy  {stats.format_ci(ci['accuracy'])}")
+    print(f"  macro-F1  {stats.format_ci(ci['macro_f1'])}")
+    print(f"  (labels are cell-type-derived, not confirmed diagnoses)")
+    print(f"  wrote {path}")
     return report

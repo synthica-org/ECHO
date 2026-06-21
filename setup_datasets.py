@@ -39,9 +39,7 @@ MATEK_CLASSES = [
 
 
 def banner(text):
-    print(f"\n{'='*60}")
-    print(f"  {text}")
-    print(f"{'='*60}")
+    print(f"\n{text}")
 
 
 def find_kaggle_binary():
@@ -265,7 +263,7 @@ def already_downloaded(directory, min_images=100):
 
 
 def main():
-    banner("IEEEV5 Dataset Setup")
+    banner("dataset setup")
     print(f"  Project : {BASE_DIR}")
     print(f"  Data    : {DATA_DIR}")
 
@@ -305,9 +303,13 @@ def main():
         print(f"\n  Leukemia corpus (C-NMC) already present ({n:,} images), skipping.")
         corpus_ok = True
     else:
-        banner("Downloading Leukemia Classification / C-NMC  (~870 MB, ALL + hem labels)")
+        banner(
+            "Downloading Leukemia Classification / C-NMC  (~870 MB, ALL + hem labels)"
+        )
         CORPUS_DIR.mkdir(parents=True, exist_ok=True)
-        if download_dataset(kaggle_bin, LEUKEMIA_CORPUS_SLUG, CORPUS_DIR, "Leukemia corpus"):
+        if download_dataset(
+            kaggle_bin, LEUKEMIA_CORPUS_SLUG, CORPUS_DIR, "Leukemia corpus"
+        ):
             unzip_all(CORPUS_DIR)
             n = count_images(CORPUS_DIR)
             corpus_ok = n >= 500
@@ -320,7 +322,11 @@ def main():
     bone_status = f"OK  ({bone_count} images)" if bone_ok else "FAILED (optional)"
     print(f"  Matek-19    : {matek_status}")
     print(f"  Bone Marrow : {bone_status}")
-    corpus_status = f"OK  ({count_images(CORPUS_DIR)} images)" if corpus_ok else "FAILED (needed for ALL labels)"
+    corpus_status = (
+        f"OK  ({count_images(CORPUS_DIR)} images)"
+        if corpus_ok
+        else "FAILED (needed for ALL labels)"
+    )
     print(f"  C-NMC corpus: {corpus_status}")
 
     if matek_ok:

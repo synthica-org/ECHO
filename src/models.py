@@ -1,5 +1,3 @@
-"""Network blocks: YOLO branch, EfficientNet branch, invertible flow, fusion stack."""
-
 import math
 from typing import Dict, List, Optional
 
@@ -14,27 +12,31 @@ from .fusion import FusionStack
 VARIANTS = ("full", "yolo_cnn", "cnn_cinn", "yolo_cinn")
 
 
-class YoloClassifier(nn.Module):
+class MorphBranch(nn.Module):
     def __init__(self, config: Config):
         super().__init__()
         self.features = nn.Sequential(
             nn.Conv2d(3, 32, 3, stride=2, padding=1, bias=False),
-            nn.BatchNorm2d(32), nn.SiLU(inplace=True),
+            nn.BatchNorm2d(32),
+            nn.SiLU(inplace=True),
             nn.Conv2d(32, 64, 3, stride=2, padding=1, bias=False),
-            nn.BatchNorm2d(64), nn.SiLU(inplace=True),
+            nn.BatchNorm2d(64),
+            nn.SiLU(inplace=True),
             nn.Conv2d(64, 128, 3, stride=2, padding=1, bias=False),
-            nn.BatchNorm2d(128), nn.SiLU(inplace=True),
+            nn.BatchNorm2d(128),
+            nn.SiLU(inplace=True),
             nn.Conv2d(128, 256, 3, stride=2, padding=1, bias=False),
-            nn.BatchNorm2d(256), nn.SiLU(inplace=True),
+            nn.BatchNorm2d(256),
+            nn.SiLU(inplace=True),
             nn.AdaptiveAvgPool2d(1),
         )
-        self.dropout = nn.Dropout(config.YOLO_DROPOUT)
+        self.dropout = nn.Dropout(config.MORPH_DROPOUT)
         self.cell_type_head = nn.Linear(256, config.NUM_CELL_TYPES)
         self.hema_head = nn.Linear(256, config.NUM_HEMA)
         self.bmp_head = nn.Linear(256, config.NUM_BMP)
         self.feature_projection = nn.Sequential(
-            nn.Linear(256, config.YOLO_FEATURE_DIM),
-            nn.BatchNorm1d(config.YOLO_FEATURE_DIM),
+            nn.Linear(256, config.MORPH_DIM),
+            nn.BatchNorm1d(config.MORPH_DIM),
             nn.SiLU(),
         )
 
@@ -48,7 +50,7 @@ class YoloClassifier(nn.Module):
         }
 
 
-class CNNFeatureExtractor(nn.Module):
+class CnnBackbone(nn.Module):
     def __init__(self, config: Config):
         super().__init__()
         weights = "IMAGENET1K_V1" if config.PRETRAINED else None
@@ -78,8 +80,12 @@ class AffineCoupling(nn.Module):
         self.upper = dim - self.split
         in_dim = self.split + cond_dim
         self.net = nn.Sequential(
-            nn.Linear(in_dim, hidden), nn.LayerNorm(hidden), nn.SiLU(), nn.Dropout(dropout),
-            nn.Linear(hidden, hidden // 2), nn.SiLU(),
+            nn.Linear(in_dim, hidden),
+            nn.LayerNorm(hidden),
+            nn.SiLU(),
+            nn.Dropout(dropout),
+            nn.Linear(hidden, hidden // 2),
+            nn.SiLU(),
             nn.Linear(hidden // 2, 2 * self.upper),
         )
         nn.init.zeros_(self.net[-1].weight)
@@ -108,12 +114,23 @@ class ConditionalFlow(nn.Module):
         self.dim = dim
         self.num_classes = config.NUM_CANCER
         self.label_embed = nn.Embedding(config.NUM_CANCER, config.LABEL_EMBED_DIM)
-        self.cond_net = nn.Sequential(nn.Linear(config.LABEL_EMBED_DIM, config.LABEL_EMBED_DIM), nn.SiLU())
-        self.couplings = nn.ModuleList([
-            AffineCoupling(dim, config.LABEL_EMBED_DIM, config.CINN_COUPLING_HIDDEN, config.CINN_DROPOUT)
-            for _ in range(config.CINN_NUM_COUPLING)
-        ])
-        self.register_buffer("log_prior", torch.full((config.NUM_CANCER,), -math.log(config.NUM_CANCER)))
+        self.cond_net = nn.Sequential(
+            nn.Linear(config.LABEL_EMBED_DIM, config.LABEL_EMBED_DIM), nn.SiLU()
+        )
+        self.couplings = nn.ModuleList(
+            [
+                AffineCoupling(
+                    dim,
+                    config.LABEL_EMBED_DIM,
+                    config.FLOW_HIDDEN,
+                    config.FLOW_DROPOUT,
+                )
+                for _ in range(config.FLOW_LAYERS)
+            ]
+        )
+        self.register_buffer(
+            "log_prior", torch.full((config.NUM_CANCER,), -math.log(config.NUM_CANCER))
+        )
 
     def _cond(self, y):
         return self.cond_net(self.label_embed(y))
@@ -139,14 +156,20 @@ class ConditionalFlow(nn.Module):
 
     def log_prob(self, x, y):
         z, logdet = self.forward(x, y)
-        base = -0.5 * (z ** 2).sum(1) - 0.5 * self.dim * math.log(2 * math.pi)
+        base = -0.5 * (z**2).sum(1) - 0.5 * self.dim * math.log(2 * math.pi)
         return base + logdet
 
     def classify(self, x):
-        return torch.stack([
-            self.log_prob(x, torch.full((x.size(0),), c, dtype=torch.long, device=x.device)) + self.log_prior[c]
-            for c in range(self.num_classes)
-        ], dim=1)
+        return torch.stack(
+            [
+                self.log_prob(
+                    x, torch.full((x.size(0),), c, dtype=torch.long, device=x.device)
+                )
+                + self.log_prior[c]
+                for c in range(self.num_classes)
+            ],
+            dim=1,
+        )
 
     @torch.no_grad()
     def sample(self, y, n=None):
@@ -155,25 +178,25 @@ class ConditionalFlow(nn.Module):
         return self.inverse(torch.randn(y.size(0), self.dim, device=y.device), y)
 
 
-class CompleteDiagnosticModelV5(nn.Module):
+class DiagnosticModel(nn.Module):
     def __init__(self, config: Config, variant: str = "full"):
         super().__init__()
         assert variant in VARIANTS
         self.config = config
         self.variant = variant
-        self.use_yolo = variant in ("full", "yolo_cnn", "yolo_cinn")
+        self.use_morph = variant in ("full", "yolo_cnn", "yolo_cinn")
         self.use_cnn = variant in ("full", "yolo_cnn", "cnn_cinn")
         self.use_flow = variant in ("full", "cnn_cinn", "yolo_cinn")
 
-        yolo_dim = config.YOLO_FEATURE_DIM if self.use_yolo else 0
+        morph_dim = config.MORPH_DIM if self.use_morph else 0
         cnn_dim = config.CNN_FEATURE_DIM if self.use_cnn else 0
-        if self.use_yolo:
-            self.yolo = YoloClassifier(config)
+        if self.use_morph:
+            self.morph = MorphBranch(config)
         if self.use_cnn:
-            self.cnn = CNNFeatureExtractor(config)
+            self.cnn = CnnBackbone(config)
 
         self.fusion = FusionStack(
-            yolo_dim, cnn_dim, config.TRUNK_DIM, config.NUM_CANCER, config
+            morph_dim, cnn_dim, config.TRUNK_DIM, config.NUM_CANCER, config
         )
         self.severity_head = self._mlp(config.TRUNK_DIM, config.NUM_SEVERITY, config)
         self.prognosis_head = self._mlp(config.TRUNK_DIM, config.NUM_PROGNOSIS, config)
@@ -184,37 +207,43 @@ class CompleteDiagnosticModelV5(nn.Module):
     def _mlp(in_dim, n_cls, config):
         layers, d = [], in_dim
         for h in config.HEAD_HIDDEN:
-            layers += [nn.Linear(d, h), nn.BatchNorm1d(h), nn.SiLU(), nn.Dropout(config.HEAD_DROPOUT)]
+            layers += [
+                nn.Linear(d, h),
+                nn.BatchNorm1d(h),
+                nn.SiLU(),
+                nn.Dropout(config.HEAD_DROPOUT),
+            ]
             d = h
         layers.append(nn.Linear(d, n_cls))
         return nn.Sequential(*layers)
 
     def forward(self, images, cancer_labels=None) -> Dict:
         out: Dict[str, torch.Tensor] = {}
-        yolo_feat = cnn_feat = None
-        if self.use_yolo:
-            yo = self.yolo(images)
-            yolo_feat = yo["features"]
-            out["yolo_cell_type"] = yo["cell_type_logits"]
-            out["yolo_hema"] = yo["hema_logits"]
-            out["yolo_bmp"] = yo["bmp_logits"]
+        morph_feat = cnn_feat = None
+        if self.use_morph:
+            mo = self.morph(images)
+            morph_feat = mo["features"]
+            out["morph_cell_type"] = mo["cell_type_logits"]
+            out["morph_hema"] = mo["hema_logits"]
+            out["morph_bmp"] = mo["bmp_logits"]
+            out["yolo_cell_type"] = mo["cell_type_logits"]
+            out["yolo_hema"] = mo["hema_logits"]
+            out["yolo_bmp"] = mo["bmp_logits"]
         if self.use_cnn:
             cnn_feat, cnn_cancer = self.cnn(images)
             out["cnn_cancer"] = cnn_cancer
 
-        trunk, fusion_out = self.fusion(yolo_feat, cnn_feat)
+        trunk, fusion_out = self.fusion(morph_feat, cnn_feat)
         out["trunk"] = trunk
         out["fusion_ensemble"] = fusion_out["ensemble_logits"]
 
-        # primary cancer logits = MLP head on trunk; fusion ensemble is auxiliary
         disc = self.fusion.logistic(trunk)
         out["disc_cancer_logits"] = disc
         out["cancer_logits"] = disc
         if self.config.FUSION_BLEND > 0:
             out["cancer_logits"] = (
-                (1 - self.config.FUSION_BLEND) * disc
-                + self.config.FUSION_BLEND * fusion_out["ensemble_logits"]
-            )
+                1 - self.config.FUSION_BLEND
+            ) * disc + self.config.FUSION_BLEND * fusion_out["ensemble_logits"]
 
         out["severity_logits"] = self.severity_head(trunk)
         out["prognosis_logits"] = self.prognosis_head(trunk)
@@ -226,7 +255,9 @@ class CompleteDiagnosticModelV5(nn.Module):
                 out["flow_log_prob"] = self.flow.log_prob(trunk, cancer_labels)
             if self.config.FLOW_BLEND > 0:
                 b = self.config.FLOW_BLEND
-                out["cancer_logits"] = (1 - b) * F.log_softmax(out["cancer_logits"], 1) + b * F.log_softmax(flow_logits, 1)
+                out["cancer_logits"] = (1 - b) * F.log_softmax(
+                    out["cancer_logits"], 1
+                ) + b * F.log_softmax(flow_logits, 1)
 
         out["cancer_probs"] = F.softmax(out["cancer_logits"], dim=1)
         out["severity_probs"] = F.softmax(out["severity_logits"], dim=1)
