@@ -12,6 +12,11 @@ data/
 
 # Model outputs / experiment results
 results_v5/
+results_smoke/
+results_sample25/
+
+# Matplotlib cache (created when HOME/.matplotlib is read-only)
+.mpl_cache/
 
 # Kaggle credentials
 kaggle.json

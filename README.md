@@ -1,368 +1,211 @@
-# IEEEV5 Inverse AI Diagnoser for Hematologic Cell Analysis
+# Inverse AI Diagnoser for Hematologic Cell Morphology
 
-This repository contains a research prototype for hematologic image analysis using peripheral-blood and bone-marrow single-cell smear images. The code trains a multi-task diagnostic model that combines cell-type recognition, hematopoietic maturation-stage prediction, bone-marrow pattern prediction, and hematologic malignancy classification into one end-to-end workflow.
+A research pipeline for single-cell hematology imaging that couples a YOLO-style
+cell-type branch, an EfficientNet feature extractor, and a **conditional
+invertible neural network (CINN)**. The CINN is used in both directions: forward
+for classification and backward for conditional generation, which is what makes
+the "inverse" framing more than a name.
 
-The project is written as a reproducible experimental pipeline for academic review. It is intended for computational pathology, biomedical imaging, and machine-learning research contexts such as IEEE BIBM-style evaluation. It is not a clinical device, and its outputs should not be interpreted as medical diagnoses.
+This is a research prototype for computational pathology and weak-supervision
+research. **It is not a clinical device and its outputs are not medical
+diagnoses.**
 
-## Research Objective
+> ### Read this first: what the labels actually are
+> The public datasets used here ship exactly one expert annotation per image: the
+> **cell type**. Every other target in this repository - cancer category,
+> hematopoietic stage, bone-marrow process, severity, prognosis - is a
+> **deterministic, weakly-supervised mapping from cell type**, defined and cited in
+> [`src/labels.py`](src/labels.py). They were **not** confirmed by flow cytometry,
+> cytogenetics, molecular testing, or chart review. Any "cancer accuracy" therefore
+> measures *agreement with that mapping*, i.e. morphology recognition, not
+> diagnostic accuracy. The manuscript must state this and must not claim
+> patient-level diagnostic performance.
 
-The central objective is to evaluate whether cell-level morphology can support an integrated hematologic risk model that predicts:
+## Why the previous results were misleading (and what changed)
 
-- the observed cell category,
-- the hematopoietic maturation stage,
-- the inferred bone-marrow pattern,
-- the inferred malignancy class,
-- disease severity,
-- prognosis category,
-- calibration and confidence behavior,
-- speed and parameter tradeoffs across architecture variants.
+The earlier single-file pipeline produced a headline "100% accuracy / 1.000
+macro-F1". That number was an artifact. The corrected pipeline removes its causes:
 
-The implementation uses available public cell-type labels and derives auxiliary labels through curated hematologic mappings. This lets the training loop supervise several clinically meaningful outputs even when the source datasets do not directly annotate malignancy, severity, prognosis, or marrow-pattern labels.
+| Problem (reviewer) | Root cause in the old code | Fix in this repo |
+| --- | --- | --- |
+| 100% accuracy, only 3/7 classes tested | the cancer label is a function of cell type, and the cell type was fed to the classifier through the morphology condition vector -> **label leakage** | discriminative heads now consume **image features only**; the morphology prior never enters the classifier ([`src/models.py`](src/models.py)) |
+| Patient leakage | row-level `train_test_split` | **patient-disjoint** `GroupShuffleSplit` with a hard assertion ([`src/data.py`](src/data.py)) |
+| Only Healthy/CLL/MPN in the test export | natural 99.7% Healthy skew preserved by the split | **balanced multi-class evaluation** + explicit reporting of absent classes |
+| "CNN-only" baseline at 0.5% | its cancer head was **never supervised** | the CNN head is supervised; **fairly-tuned** ResNet/EfficientNet baselines with focal loss, class weighting, oversampling, equal budget ([`src/baselines.py`](src/baselines.py)) |
+| Unproven inverse claim | the flow had no inverse and no sampling | a **genuinely invertible** flow with `inverse`, `sample`, `log_prob`, plus counterfactual analysis ([`src/inverse.py`](src/inverse.py)) |
+| 100% acc vs 58.4% confidence | each ensemble logit was z-scored before softmax, flattening confidence | that step is removed; **temperature scaling** with ECE before/after ([`src/calibration.py`](src/calibration.py)) |
+| No statistics | single point estimates | **bootstrap CIs**, Wilson intervals, McNemar tests ([`src/stats.py`](src/stats.py)) |
+| No explainability / robustness / external test | absent | Grad-CAM/SHAP, degradation suite, external harness ([`src/explain.py`](src/explain.py), [`src/robustness.py`](src/robustness.py), [`src/external_val.py`](src/external_val.py)) |
 
-## Repository Structure
+A full mapping from reviewer comments to manuscript edits is in
+[`CLAIMS_TO_FIX.md`](CLAIMS_TO_FIX.md).
+
+## Repository layout
 
 ```text
 .
-|-- model.py              # Model definitions, dataset loading, training, evaluation, plots
-|-- setup_datasets.py     # Kaggle dataset downloader and local data verifier
-|-- README.md             # Project documentation
-|-- .gitignore            # Excludes local environments, datasets, outputs, credentials
-|-- data/                 # Local datasets, ignored by Git
-`-- results_v5/           # Training outputs, ignored by Git
+|-- run.py               # CLI (train / baselines / ablation / inverse / ...)
+|-- setup_datasets.py    # Kaggle downloader (Matek-19, bone marrow, C-NMC)
+|-- requirements.txt
+|-- src/
+|   |-- config.py        # paths, seeds, hyperparams
+|   |-- labels.py        # cell-type -> weak disease labels (cited)
+|   |-- data.py          # loading, patient split, balanced eval
+|   |-- homologate.py    # per-source RGB stats -> common stain space
+|   |-- cancer_corpus.py # C-NMC direct ALL / Healthy labels
+|   |-- fusion.py        # cross-attn, SE, soft tree, prototype head + BatchNorm
+|   |-- models.py        # YOLO + EfficientNet + CINN + fusion stack
+|   |-- train.py         # training loop, metrics, calibration
+|   |-- baselines.py     # ResNet / EfficientNet comparators
+|   |-- ablation.py      # component ablation
+|   |-- inverse.py       # backward sampling + counterfactuals
+|   |-- explain.py       # Grad-CAM / SHAP
+|   |-- robustness.py    # degradation tests
+|   |-- external_val.py  # hold-out cohort evaluation
+|   `-- benchmark.py     # params / FLOPs / latency
+`-- tests/test_smoke.py
 ```
 
-The repository intentionally excludes `.venv/`, raw datasets, trained checkpoints, generated plots, benchmark outputs, and Kaggle credentials. These files are local runtime artifacts and should not be committed.
+Datasets live under `data/`; training outputs go to `results_v5/`. Smoke tests write
+only to `results_smoke/` and never touch your saved runs.
 
-## Data Sources
+> **If you had a previous `results_v5/` folder:** it was removed during an early
+> smoke-test cleanup by mistake. See [`RESULTS_BACKUP.md`](RESULTS_BACKUP.md).
+> Check Time Machine or any backup copy you kept locally.
 
-The dataset setup script supports two Kaggle datasets:
-
-| Dataset | Kaggle slug | Role in pipeline |
-| --- | --- | --- |
-| Matek-19 | `inhvnnhn/matek-19-dataset` | Main labeled peripheral-blood cell dataset |
-| Bone marrow cell classification | `andrewmvd/bone-marrow-cell-classification` | Additional marrow-cell morphology coverage |
-
-The code also contains a loader for PBC-style peripheral blood datasets if such a directory is supplied manually.
-
-### Cell Classes
-
-The primary cell-type label space contains 15 classes:
-
-| Code | Cell type |
-| --- | --- |
-| BAS | Basophil |
-| EBO | Erythroblast |
-| EOS | Eosinophil |
-| KSC | Smudge Cell |
-| LYA | Atypical Lymphocyte |
-| LYT | Typical Lymphocyte |
-| MMZ | Metamyelocyte |
-| MOB | Monoblast |
-| MON | Monocyte |
-| MYB | Myeloblast |
-| MYO | Myelocyte |
-| NGB | Band Neutrophil |
-| NGS | Segmented Neutrophil |
-| PMB | Promyelocyte, bilobed |
-| PMO | Promyelocyte |
-
-## Label Space
-
-The full model predicts several outputs.
-
-| Task | Classes |
-| --- | --- |
-| Cell type | 15 Matek-style cell categories |
-| Cancer category | Healthy, AML, CML, ALL, CLL, MDS, MPN |
-| Hematopoietic stage | HSC, Blast, Promyelocyte, Myelocyte, Metamyelocyte, Band, Mature |
-| Severity | None, Low, Moderate, High, Critical |
-| Prognosis | Favorable, Intermediate, Unfavorable, Very Poor |
-| Bone-marrow pattern | Normal, Myeloid Hyperplasia, Lymphoid Hyperplasia, Erythroid Hyperplasia, Dysplastic, Blastic |
-
-The source datasets provide cell-type labels. The additional labels are generated by `BiologicalMapper` in `model.py` using fixed mappings from cell category to maturation stage, malignancy association, severity, prognosis, and marrow pattern.
-
-## Pipeline Overview
+## Architecture
 
 ```mermaid
 flowchart TD
-    A["Kaggle datasets"] --> B["setup_datasets.py"]
-    B --> C["Local data directory"]
-    C --> D["LargeScaleDatasetLoader"]
-    D --> E["Cell records with image paths and derived labels"]
-    E --> F["Stratified train, validation, test split"]
-    F --> G["CellDataset and image transforms"]
-    G --> H["CompleteDiagnosticModelV5"]
-    H --> I["Training loop"]
-    I --> J["Final test evaluation"]
-    J --> K["Metrics, plots, checkpoint, probability outputs"]
-    J --> L["Architecture benchmark"]
+  img["Cell image"] --> yolo["YOLO branch"]
+  img --> cnn["EfficientNet branch"]
+  img --> fusion["Fusion stack (cross-attn + SE + BatchNorm)"]
+  yolo --> fusion
+  cnn --> fusion
+  fusion --> heads["Discriminative heads: cancer / severity / prognosis (image-only)"]
+  label["Disease-label embedding"] --> flow["Conditional invertible flow x &lt;-&gt; z"]
+  fusion --> flow
+  flow -->|forward x-&gt;z| bayes["Per-class log p(x|y): Bayes classifier"]
+  flow -->|inverse z,y-&gt;x| gen["Sampled / counterfactual morphology"]
 ```
 
-## Model Architecture
+* **YOLO branch** - lightweight conv net predicting cell type, hematopoietic
+  stage, and bone-marrow process; also emits a feature embedding.
+* **Fusion stack** ([`src/fusion.py`](src/fusion.py)) — cross-branch attention,
+  squeeze-excitation, a soft decision tree, and a prototype (SVM-style) head, all
+  with BatchNorm on the trunk. The ensemble is supervised separately; it never sees
+  label-derived morphology.
+* **Source homologation** ([`src/homologate.py`](src/homologate.py)) — per-dataset
+  RGB mean/std are estimated on the train split and each source (Matek, bone marrow,
+  C-NMC) is mapped into one pooled reference space before ImageNet normalisation.
+  This reduces scanner/stain bias so per-class scores are more comparable.
+* **Conditional invertible flow** — affine coupling layers with feature-reversal
+  permutations, conditioned on a learned disease-label embedding. Trained with NLL;
+  provides `forward`/`inverse`, Bayes classification, and conditional sampling.
 
-The implementation centers on `CompleteDiagnosticModelV5`, which combines three modules.
+The **reported** cancer prediction blends the fusion logistic head (primary) with
+optional ensemble/flow terms (`FUSION_BLEND`, `FLOW_BLEND` in config). Neither path
+receives the label-derived morphology vector.
 
-### 1. YOLO-style Cell Classifier
+## Datasets (structured, IEEE-ready)
 
-`YoloClassifier` is a lightweight convolutional branch. It predicts:
+| Source | Kaggle slug | Role |
+| --- | --- | --- |
+| Matek-19 | `inhvnnhn/matek-19-dataset` | 15 cell types → weak 7-class cancer map |
+| Bone marrow | `andrewmvd/bone-marrow-cell-classification` | extra morphology (optional) |
+| C-NMC leukemia | `andrewmvd/leukemia-classification` | **direct** ALL vs Healthy labels (73 patients) |
 
-- cell type,
-- hematopoietic stage,
-- bone-marrow pattern.
-
-It also produces a compact feature embedding used as part of the conditioning signal for the invertible component.
-
-### 2. EfficientNet-B0 Feature Extractor
-
-`CNNFeatureExtractor` uses an ImageNet-pretrained EfficientNet-B0 backbone from `torchvision`. Most backbone parameters are frozen, while the later layers and projection head remain trainable. This branch provides:
-
-- a 512-dimensional image feature vector,
-- a direct cancer-classification head.
-
-### 3. Conditional Invertible Network
-
-`EnhancedCINN` applies a stack of affine coupling blocks to the CNN feature representation. The coupling blocks are conditioned on:
-
-- a 25-dimensional morphology vector derived from cell type,
-- the YOLO feature embedding.
-
-The cINN branch produces the final cancer logits and auxiliary severity/prognosis logits.
-
-### Ensemble Cancer Head
-
-The final cancer prediction blends four views:
-
-- neural classification head,
-- logistic-style linear forecaster,
-- soft decision-tree logits,
-- class-center distance logits.
-
-During the initial warmup epochs, the training loop uses only the neural cancer head. After warmup, the model uses the blended ensemble output.
-
-## Conditioning Vector
-
-Each cell receives a 25-dimensional conditioning vector:
-
-- 15 dimensions for cell-type one-hot encoding,
-- maturation score,
-- blast indicator,
-- lineage indicators,
-- granularity prior,
-- nuclear-to-cytoplasmic ratio prior,
-- cytoplasm proxy,
-- chromatin prior.
-
-These values are deterministic domain priors, not learned labels. They provide the conditional invertible network with structured morphology context while keeping the source dataset requirements simple.
-
-## Training Procedure
-
-The training script performs the following steps:
-
-1. Creates output directories under `results_v5/`.
-2. Locates the Matek-19 image root automatically.
-3. Optionally includes the bone-marrow dataset if present.
-4. Loads all image paths and converts source labels into unified records.
-5. Shuffles the combined dataset.
-6. Produces stratified train, validation, and test splits using the cancer label.
-7. Computes inverse-frequency cancer-class weights.
-8. Uses a weighted sampler when enabled.
-9. Applies training-time image augmentation.
-10. Trains with AdamW and OneCycleLR.
-11. Uses label smoothing focal loss for classification tasks.
-12. Adds class-center margin and invertibility regularization terms.
-13. Tracks validation macro-F1 for checkpoint selection.
-14. Saves the best model checkpoint.
-15. Runs final test evaluation.
-16. Generates plots and CSV outputs.
-17. Runs architecture benchmarking across model variants.
-
-Default training settings include:
-
-| Parameter | Value |
-| --- | --- |
-| Image size | 224 x 224 |
-| Batch size | 32 |
-| Epochs | 40 |
-| Optimizer | AdamW |
-| Base learning rate | 1e-4 |
-| Weight decay | 5e-4 |
-| Label smoothing | 0.1 |
-| Mixup alpha | 0.2 |
-| Early stopping patience | 8 |
-
-These values are configured in the `Config` class in `model.py`.
-
-## Evaluation Outputs
-
-After training, the code writes outputs under `results_v5/`:
-
-```text
-results_v5/
-|-- models/
-|   `-- best_model.pth
-|-- plots/
-|   |-- convergence_curves.png
-|   |-- overfitting_analysis.png
-|   |-- class_frequency_per_epoch.png
-|   |-- confusion_matrix_test.png
-|   `-- reliability_diagram.png
-|-- metrics/
-|   |-- probability_outputs.csv
-|   `-- per_class_metrics.csv
-`-- benchmarks/
-    |-- architecture_summary.png
-    `-- architecture_confusion_matrices.png
-```
-
-The evaluation code reports:
-
-- accuracy,
-- weighted F1,
-- macro-F1,
-- balanced accuracy,
-- expected calibration error,
-- mean prediction entropy,
-- confusion matrices,
-- class-wise precision, recall, F1, and support.
-
-Macro-F1 and balanced accuracy are especially important because the inferred disease classes are imbalanced.
-
-## Architecture Benchmark
-
-`ArchitectureBenchmark` compares:
-
-- CNN-only branch,
-- YOLO-style branch,
-- full YOLO + CNN + cINN pipeline.
-
-The benchmark stages a limited number of test batches, measures repeated forward-pass latency, estimates throughput, records parameter count, and optionally estimates GFLOPs when `thop` is installed.
-
-This benchmark is intended to help reviewers separate predictive behavior from computational cost.
+Run `python setup_datasets.py` once with Kaggle credentials. C-NMC gives ground-truth
+ALL/Healthy; AML, CML, CLL, MDS, MPN come from the morphology mapping on Matek/bone
+marrow. `dataset_stats.json` lists exactly which classes appear in each split — absent
+classes are reported, never silently dropped from the paper.
 
 ## Installation
 
-Use Python 3.11 or a compatible recent Python 3 version.
-
-Create and activate a virtual environment:
-
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
 ```
 
-Install the main dependencies:
+`thop`, `shap`, and `grad-cam` are optional; the pipeline degrades gracefully
+without them (a self-contained Grad-CAM is included).
+
+## Quick start
 
 ```bash
-pip install torch torchvision numpy pandas pillow tqdm scikit-learn scipy matplotlib seaborn kaggle
+python run.py smoke          # offline self-test on synthetic tensors (no data/GPU)
+python setup_datasets.py     # download Matek-19 (+ optional bone marrow) from Kaggle
+python run.py train          # train full model, patient-level split, honest eval
+python run.py baselines      # fairly-tuned ResNet50 / EfficientNet-B0
+python run.py ablation       # YOLO+CNN / CNN+CINN / YOLO+CINN / Full + significance
+python run.py inverse        # backward sampling + counterfactuals (needs a checkpoint)
+python run.py explain        # Grad-CAM (+ SHAP if installed)
+python run.py robustness     # blur / noise / colour / compression / magnification
+python run.py benchmark      # parameters / FLOPs / latency / throughput
+python run.py external --path /data/other_cohort   # independent-dataset evaluation
 ```
 
-Optional FLOP estimation:
+`python run.py smoke` runs the entire stack (forward, invertible round-trip,
+training step, calibration, ablation variants, baselines, Grad-CAM, robustness,
+inverse analysis) on synthetic tensors and is the fastest way to confirm the code
+is healthy before committing real compute.
 
-```bash
-pip install thop
-```
+## Patient-level splitting
 
-## Dataset Setup
+Splits are made over patient/donor groups so no patient appears in two splits, and
+the code asserts disjointness. The public Matek-19 / bone-marrow exports do **not**
+ship a stable patient id, so `Config.PATIENT_ID_REGEX` is unset by default; set it
+to a regex matching your filenames to enable true patient-level separation. When no
+id is recoverable the limitation is printed and recorded in
+`results_v5/metrics/dataset_stats.json` rather than silently ignored.
 
-Create a Kaggle API token from Kaggle account settings. Keep the token outside Git history.
+## Evaluation outputs
 
-Expected credential location:
+Written under `results_v5/`:
 
 ```text
-~/.kaggle/kaggle.json
+results_v5/
+|-- run_config.json                 # seeds, versions, device, git commit
+|-- models/                         # checkpoints (full model, baselines, ablations)
+|-- metrics/
+|   |-- dataset_stats.json          # per-split per-class per-patient counts
+|   |-- per_class_metrics.csv       # precision/recall/F1 + Wilson CIs + "evaluated" flag
+|   |-- probability_outputs.csv
+|   |-- final_summary.json          # headline metrics with bootstrap CIs + calibration
+|   |-- baseline_comparison.csv
+|   |-- ablation_metrics.csv / ablation_significance.csv
+|   |-- counterfactual_shift.csv / inverse_summary.json
+|   `-- robustness_metrics.csv
+|-- plots/                          # confusion matrices, reliability (before/after),
+|   |                               # convergence, Grad-CAM, inverse t-SNE, robustness
+`-- benchmarks/                     # compute-cost comparison
 ```
 
-Then run:
+## Reproducibility
 
-```bash
-python setup_datasets.py
-```
-
-The setup script:
-
-- checks for the Kaggle CLI,
-- installs it if missing,
-- verifies credentials,
-- downloads the supported datasets,
-- extracts archives,
-- verifies image counts,
-- prints the detected class directory layout.
-
-## Training
-
-Run:
-
-```bash
-python model.py
-```
-
-The script prints:
-
-- detected device,
-- dataset contents,
-- train/validation/test split sizes,
-- cancer-class support and weighting,
-- model parameter counts,
-- per-epoch training and validation metrics,
-- final test metrics,
-- paths to generated artifacts.
-
-## Reproducibility Notes
-
-The code uses a fixed random state for dataset shuffling and stratified splitting. PyTorch training still depends on hardware, backend kernels, worker scheduling, and augmentation randomness. For stricter reproducibility, reviewers may additionally set global NumPy, Python, and PyTorch seeds and configure deterministic PyTorch kernels.
-
-Recommended reporting fields for experiments:
-
-- commit hash,
-- Python version,
-- PyTorch and torchvision versions,
-- GPU or CPU model,
-- dataset download date,
-- number of images per source dataset,
-- number of samples per inferred cancer class,
-- final checkpoint path,
-- final test macro-F1 and balanced accuracy,
-- expected calibration error,
-- architecture benchmark throughput.
-
-## Important Methodological Notes
-
-This repository uses weak supervision for disease-level and prognosis-level targets. The public image datasets are primarily cell-type datasets; malignancy, severity, prognosis, and marrow-pattern labels are inferred from cell identity through deterministic mappings. This design is useful for studying architecture behavior and morphology-conditioned learning, but it is not equivalent to training on patient-level diagnostic ground truth.
-
-The model should therefore be evaluated as a research prototype for cell-level morphology modeling. Clinical claims require patient-level labels, slide-level aggregation, external validation, calibration on independent cohorts, and review by hematopathology experts.
-
-## Security and Data Hygiene
-
-Do not commit:
-
-- `.venv/`,
-- `data/`,
-- `results_v5/`,
-- `kaggle.json`,
-- model checkpoints,
-- raw dataset archives,
-- operating-system files such as `.DS_Store`.
-
-If a Kaggle token is accidentally committed, revoke it immediately in Kaggle settings and generate a new token.
+`set_global_seed` seeds Python/NumPy/Torch and enables deterministic kernels;
+`dump_run_config` records seeds, library versions, device, and git commit at the
+start of every experiment. Report these alongside any result.
 
 ## Limitations
 
-- Disease labels are derived from cell type rather than confirmed patient diagnosis.
-- The model operates on single-cell images, not whole-slide or patient-level evidence.
-- The code does not perform stain normalization or scanner-domain adaptation.
-- The class distribution may be highly imbalanced after label mapping.
-- External validation is required before any translational interpretation.
-- Calibration metrics are reported, but clinical calibration requires independent cohorts.
+- Disease, severity, prognosis, and marrow-process labels are weak, cell-type-derived
+  proxies, not confirmed patient diagnoses or outcomes.
+- The model operates on isolated single cells, not whole-slide or patient-level
+  evidence.
+- No stain normalisation or scanner-domain adaptation is performed by default
+  (robustness to such shifts is *measured*, not corrected).
+- Several headline classes (e.g. ALL) have no dedicated source morphology and may
+  be absent from a given data export; absent classes are reported, never claimed.
+- The "clinical metadata" some manuscripts describe (WBC counts, plasma
+  biomarkers, patient features) **does not exist** in these datasets and is not used
+  here; the only auxiliary descriptor is a synthetic morphology prior.
+- External validation requires genuinely independent data; with cell-type-only
+  external labels it measures morphological transfer, not diagnostic transfer.
 
-## Intended Use
+## Intended use
 
-This repository is intended for:
-
-- biomedical machine-learning experimentation,
-- computational hematology research,
-- architecture comparison,
-- weak-supervision studies,
-- reproducibility review,
-- academic discussion.
-
-It is not intended for clinical triage, diagnosis, treatment selection, or deployment in a medical setting.
+Biomedical machine-learning experimentation, computational hematology research,
+architecture comparison, weak-supervision and calibration studies, and
+reproducibility review. Not for clinical triage, diagnosis, treatment selection,
+or deployment.

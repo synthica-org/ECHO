@@ -14,6 +14,8 @@ KAGGLE_JSON = KAGGLE_DIR / "kaggle.json"
 
 MATEK_SLUG = "inhvnnhn/matek-19-dataset"
 BONE_MARROW_SLUG = "andrewmvd/bone-marrow-cell-classification"
+LEUKEMIA_CORPUS_SLUG = "andrewmvd/leukemia-classification"
+CORPUS_DIR = DATA_DIR / "cancer_corpus" / "leukemia_classification"
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff"}
 
@@ -226,8 +228,8 @@ def verify_matek(directory):
 
     if root != directory:
         relative_root = root.relative_to(BASE_DIR)
-        print(f"\n  NOTE: Update MATEK_PATH in model.py:")
-        print(f"    MATEK_PATH = os.path.join(BASE_DIR, '{relative_root}')")
+        print(f"\n  NOTE: Update MATEK_PATH in src/config.py:")
+        print(f"    MATEK_PATH = os.path.join(DATA_DIR, '{relative_root}')")
 
     return True
 
@@ -297,6 +299,20 @@ def main():
             unzip_all(BONE_DIR)
             bone_ok = verify_bone_marrow(BONE_DIR)
 
+    corpus_ok = False
+    if already_downloaded(CORPUS_DIR, min_images=500):
+        n = count_images(CORPUS_DIR)
+        print(f"\n  Leukemia corpus (C-NMC) already present ({n:,} images), skipping.")
+        corpus_ok = True
+    else:
+        banner("Downloading Leukemia Classification / C-NMC  (~870 MB, ALL + hem labels)")
+        CORPUS_DIR.mkdir(parents=True, exist_ok=True)
+        if download_dataset(kaggle_bin, LEUKEMIA_CORPUS_SLUG, CORPUS_DIR, "Leukemia corpus"):
+            unzip_all(CORPUS_DIR)
+            n = count_images(CORPUS_DIR)
+            corpus_ok = n >= 500
+            print(f"  Corpus images: {n:,}")
+
     banner("Summary")
     matek_count = count_images(MATEK_DIR)
     bone_count = count_images(BONE_DIR)
@@ -304,10 +320,20 @@ def main():
     bone_status = f"OK  ({bone_count} images)" if bone_ok else "FAILED (optional)"
     print(f"  Matek-19    : {matek_status}")
     print(f"  Bone Marrow : {bone_status}")
+    corpus_status = f"OK  ({count_images(CORPUS_DIR)} images)" if corpus_ok else "FAILED (needed for ALL labels)"
+    print(f"  C-NMC corpus: {corpus_status}")
 
     if matek_ok:
         print("\n  Ready. Run:")
-        print("    python model.py")
+        print("    python run.py smoke   # offline self-test")
+        print("    python run.py train   # full training with patient-level splits")
+        print(
+            "\n  NOTE: for patient-level (leakage-free) splitting, set "
+            "Config.PATIENT_ID_REGEX in src/config.py to a pattern that matches\n"
+            "  the donor/patient id in your image filenames. The public exports do "
+            "not ship a stable id, so this is left unset by default and the\n"
+            "  resulting limitation is reported in results_v5/metrics/dataset_stats.json."
+        )
     else:
         print("\n  Matek-19 failed; check errors above.")
         sys.exit(1)

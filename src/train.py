@@ -1,0 +1,352 @@
+"""Training loop and evaluation exports."""
+
+import os
+import time
+from collections import Counter, defaultdict
+
+import numpy as np
+import pandas as pd
+import torch
+import torch.nn.functional as F
+from torch.optim.lr_scheduler import OneCycleLR
+from tqdm import tqdm
+from sklearn.metrics import (
+    accuracy_score, f1_score, balanced_accuracy_score,
+    confusion_matrix, classification_report,
+)
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+from .config import Config
+from .losses import LabelSmoothingFocalLoss
+from . import calibration as calib
+from . import stats as stats_mod
+
+
+class TrainerV5:
+    def __init__(self, model, config: Config, cancer_class_weights=None):
+        self.model = model.to(config.DEVICE)
+        self.config = config
+        self.device = config.DEVICE
+
+        self.optimizer = torch.optim.AdamW(
+            model.parameters(), lr=config.LEARNING_RATE, weight_decay=config.WEIGHT_DECAY
+        )
+        g = config.FOCAL_GAMMA
+        s = config.LABEL_SMOOTHING
+        self.cancer_loss = LabelSmoothingFocalLoss(config.NUM_CANCER, s, g, cancer_class_weights).to(config.DEVICE)
+        self.cnn_cancer_loss = LabelSmoothingFocalLoss(config.NUM_CANCER, s, g, cancer_class_weights).to(config.DEVICE)
+        self.severity_loss = LabelSmoothingFocalLoss(config.NUM_SEVERITY, s, g)
+        self.prognosis_loss = LabelSmoothingFocalLoss(config.NUM_PROGNOSIS, s, g)
+        self.hema_loss = LabelSmoothingFocalLoss(config.NUM_HEMA, s, g)
+        self.bmp_loss = LabelSmoothingFocalLoss(config.NUM_BMP, s, g)
+        self.cell_type_loss = LabelSmoothingFocalLoss(config.NUM_CELL_TYPES, s, g)
+
+        self.history = defaultdict(list)
+        self.best_val_score = -float("inf")
+        self.patience_counter = 0
+
+    # --- loss ------------------------------------------------------------
+    def _supervised_loss(self, outputs, targets, include_flow=True):
+        cfg = self.config
+        loss = self.cancer_loss(outputs["cancer_logits"], targets["cancer"]) * cfg.CANCER_WEIGHT
+        loss = loss + self.severity_loss(outputs["severity_logits"], targets["severity"]) * cfg.SEVERITY_WEIGHT
+        loss = loss + self.prognosis_loss(outputs["prognosis_logits"], targets["prognosis"]) * cfg.PROGNOSIS_WEIGHT
+        if "cnn_cancer" in outputs:
+            loss = loss + self.cnn_cancer_loss(outputs["cnn_cancer"], targets["cancer"]) * cfg.CNN_CANCER_WEIGHT
+        if "yolo_cell_type" in outputs:
+            loss = loss + self.cell_type_loss(outputs["yolo_cell_type"], targets["cell_type"]) * cfg.CELL_TYPE_WEIGHT
+            loss = loss + self.hema_loss(outputs["yolo_hema"], targets["hema"]) * cfg.HEMA_WEIGHT
+            loss = loss + self.bmp_loss(outputs["yolo_bmp"], targets["bmp"]) * cfg.BMP_WEIGHT
+        if "fusion_ensemble" in outputs:
+            loss = loss + self.cancer_loss(outputs["fusion_ensemble"], targets["cancer"]) * cfg.FUSION_LOSS_WEIGHT
+        if include_flow and "flow_log_prob" in outputs:
+            loss = loss + (-outputs["flow_log_prob"].mean()) * cfg.FLOW_NLL_WEIGHT
+        return loss
+
+    def train_epoch(self, loader, scheduler=None, include_flow=True):
+        self.model.train()
+        total_loss, all_preds, all_labels = 0.0, [], []
+        for batch in tqdm(loader, desc="Train", leave=False):
+            images = batch["image"].to(self.device)
+            targets = {k: batch[k].to(self.device) for k in
+                       ["cancer", "hema_stage", "bmp", "severity", "prognosis", "cell_type"]}
+            targets["hema"] = targets.pop("hema_stage")
+
+            self.optimizer.zero_grad()
+            outputs = self.model(images, cancer_labels=targets["cancer"])
+            loss = self._supervised_loss(outputs, targets, include_flow=include_flow)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.config.GRAD_CLIP_NORM)
+            self.optimizer.step()
+            if scheduler is not None:
+                scheduler.step()
+
+            total_loss += loss.item()
+            all_preds.extend(outputs["cancer_logits"].argmax(1).detach().cpu().numpy())
+            all_labels.extend(targets["cancer"].cpu().numpy())
+
+        avg_loss = total_loss / max(len(loader), 1)
+        acc = accuracy_score(all_labels, all_preds)
+        f1 = f1_score(all_labels, all_preds, average="weighted", zero_division=0)
+        return avg_loss, acc, f1
+
+    @torch.no_grad()
+    def evaluate(self, loader, prefix="Val"):
+        self.model.eval()
+        total_loss = 0.0
+        store = defaultdict(list)
+        for batch in tqdm(loader, desc=prefix, leave=False):
+            images = batch["image"].to(self.device)
+            outputs = self.model(images)
+            for out_key, label_key in [
+                ("cancer_logits", "cancer"), ("severity_logits", "severity"),
+                ("prognosis_logits", "prognosis"),
+            ]:
+                store[f"{label_key}_preds"].extend(outputs[out_key].argmax(1).cpu().numpy())
+                store[f"{label_key}_labels"].extend(batch[label_key].cpu().numpy())
+            if "yolo_hema" in outputs:
+                store["hema_stage_preds"].extend(outputs["yolo_hema"].argmax(1).cpu().numpy())
+                store["hema_stage_labels"].extend(batch["hema_stage"].cpu().numpy())
+                store["bmp_preds"].extend(outputs["yolo_bmp"].argmax(1).cpu().numpy())
+                store["bmp_labels"].extend(batch["bmp"].cpu().numpy())
+            store["cancer_probs"].extend(outputs["cancer_probs"].cpu().numpy())
+            store["cancer_logits"].extend(outputs["cancer_logits"].cpu().numpy())
+            total_loss += self.cancer_loss(outputs["cancer_logits"], batch["cancer"].to(self.device)).item()
+
+        metrics = {"loss": total_loss / max(len(loader), 1)}
+        tasks = ["cancer", "severity", "prognosis"]
+        if "hema_stage_preds" in store:
+            tasks += ["hema_stage", "bmp"]
+        for task in tasks:
+            preds = np.array(store[f"{task}_preds"])
+            labels = np.array(store[f"{task}_labels"])
+            metrics[f"{task}_acc"] = accuracy_score(labels, preds)
+            metrics[f"{task}_f1"] = f1_score(labels, preds, average="weighted", zero_division=0)
+            metrics[f"{task}_macro_f1"] = f1_score(labels, preds, average="macro", zero_division=0)
+            metrics[f"{task}_balanced_acc"] = balanced_accuracy_score(labels, preds)
+        if store["cancer_probs"]:
+            probs = np.array(store["cancer_probs"])
+            labels = np.array(store["cancer_labels"])
+            metrics["ece"] = calib.compute_ece(probs, labels)
+            metrics["mean_entropy"] = calib.prediction_entropy(probs)
+        return metrics, store
+
+    # --- main loop -------------------------------------------------------
+    def train(self, train_loader, val_loader):
+        cfg = self.config
+        print(f"\n{'='*60}\nTRAINING ON {self.device.upper()} | variant={self.model.variant}")
+        total, trainable = self.model.count_parameters()
+        print(f"Parameters: {total:,} total | {trainable:,} trainable\n{'='*60}\n")
+
+        scheduler = OneCycleLR(
+            self.optimizer, max_lr=cfg.LEARNING_RATE * 10, epochs=cfg.NUM_EPOCHS,
+            steps_per_epoch=max(len(train_loader), 1), pct_start=0.1, anneal_strategy="cos",
+        )
+
+        for epoch in range(cfg.NUM_EPOCHS):
+            start = time.time()
+            include_flow = epoch >= cfg.NN_WARMUP_EPOCHS
+            train_loss, train_acc, train_f1 = self.train_epoch(train_loader, scheduler, include_flow)
+            val_metrics, _ = self.evaluate(val_loader, "Val")
+
+            lr = self.optimizer.param_groups[0]["lr"]
+            self.history["train_loss"].append(train_loss)
+            self.history["train_acc"].append(train_acc)
+            self.history["train_f1"].append(train_f1)
+            self.history["val_loss"].append(val_metrics["loss"])
+            self.history["val_acc"].append(val_metrics["cancer_acc"])
+            self.history["val_f1"].append(val_metrics["cancer_f1"])
+            self.history["val_macro_f1"].append(val_metrics["cancer_macro_f1"])
+            self.history["val_balanced_acc"].append(val_metrics["cancer_balanced_acc"])
+            self.history["lr"].append(lr)
+            if "ece" in val_metrics:
+                self.history["val_ece"].append(val_metrics["ece"])
+            if "mean_entropy" in val_metrics:
+                self.history["val_entropy"].append(val_metrics["mean_entropy"])
+            self.history["overfit_score"].append(
+                calib.overfitting_score(train_acc, val_metrics["cancer_acc"], train_loss, val_metrics["loss"])
+            )
+
+            print(
+                f"Ep {epoch+1:3d}/{cfg.NUM_EPOCHS}{'' if include_flow else ' [warmup]'} "
+                f"| train loss={train_loss:.4f} acc={train_acc:.4f} "
+                f"| val loss={val_metrics['loss']:.4f} acc={val_metrics['cancer_acc']:.4f} "
+                f"macroF1={val_metrics['cancer_macro_f1']:.4f} "
+                f"balAcc={val_metrics['cancer_balanced_acc']:.4f} "
+                f"| ECE={val_metrics.get('ece', 0):.4f} | LR={lr:.2e} | {time.time()-start:.1f}s"
+            )
+
+            val_score = val_metrics["cancer_macro_f1"]
+            track_best = (epoch >= cfg.NN_WARMUP_EPOCHS) if self.model.use_flow else True
+            if track_best and val_score > self.best_val_score:
+                self.best_val_score = val_score
+                self.patience_counter = 0
+                torch.save(self.model.state_dict(), os.path.join(cfg.MODEL_DIR, "best_model.pth"))
+                print(f"  -> best model saved (val macroF1={val_score:.4f})")
+            elif track_best:
+                self.patience_counter += 1
+                if self.patience_counter >= cfg.EARLY_STOP_PATIENCE:
+                    print(f"\n  early stopping at epoch {epoch+1}")
+                    break
+
+        best_path = os.path.join(cfg.MODEL_DIR, "best_model.pth")
+        if os.path.exists(best_path):
+            self.model.load_state_dict(torch.load(best_path, map_location=self.device))
+        return self.best_val_score
+
+    def finalize(self, val_loader, test_loader):
+        cfg = self.config
+        print("\n" + "=" * 60 + "\nFINAL EVALUATION")
+        best_path = os.path.join(cfg.MODEL_DIR, "best_model.pth")
+        if not os.path.exists(best_path):
+            torch.save(self.model.state_dict(), best_path)
+        self.model.load_state_dict(torch.load(best_path, map_location=self.device))
+
+        val_metrics, val_store = self.evaluate(val_loader, "Val-final")
+        metrics, store = self.evaluate(test_loader, "Test")
+
+        y_true = np.array(store["cancer_labels"])
+        y_pred = np.array(store["cancer_preds"])
+
+        # Confidence intervals on the headline numbers.
+        ci = stats_mod.headline_metrics_with_ci(
+            y_true, y_pred, cfg.BOOTSTRAP_RESAMPLES, cfg.CI_ALPHA, cfg.SEED
+        )
+        print("\nFinal test (95% bootstrap CI):")
+        print(f"  accuracy           : {stats_mod.format_ci(ci['accuracy'])}")
+        print(f"  macro-F1           : {stats_mod.format_ci(ci['macro_f1'])}")
+        print(f"  balanced accuracy  : {stats_mod.format_ci(ci['balanced_accuracy'])}")
+        present = sorted(set(y_true.tolist()) | set(y_pred.tolist()))
+        print(f"  classes present    : {len(present)}/{cfg.NUM_CANCER} "
+              f"({[cfg.CANCER_CLASSES[i] for i in present]})")
+
+        # Calibration with temperature scaling fitted on validation logits.
+        cal = calib.calibration_report(
+            np.array(store["cancer_logits"]), y_true,
+            np.array(val_store["cancer_logits"]), np.array(val_store["cancer_labels"]),
+        )
+        print(f"  temperature        : {cal['temperature']:.3f}")
+        print(f"  ECE before / after : {cal['ece_before']:.4f} / {cal['ece_after']:.4f}")
+        print(f"  mean conf b / a    : {cal['mean_confidence_before']:.4f} / {cal['mean_confidence_after']:.4f}")
+
+        self._plot_confusion(y_true, y_pred)
+        self._plot_convergence()
+        self._plot_overfitting()
+        calib.plot_reliability(cal["probs_before"], y_true,
+                               os.path.join(cfg.PLOTS_DIR, "reliability_before.png"), title_suffix="(before)")
+        calib.plot_reliability(cal["probs_after"], y_true,
+                               os.path.join(cfg.PLOTS_DIR, "reliability_after.png"), title_suffix="(after T-scaling)")
+        self._save_outputs(store, ci, cal)
+        return metrics, store, ci, cal
+
+    # --- persistence -----------------------------------------------------
+    def _save_outputs(self, store, ci, cal):
+        cfg = self.config
+        probs = np.array(store["cancer_probs"])
+        labels = np.array(store["cancer_labels"])
+        preds = probs.argmax(axis=1)
+
+        df = pd.DataFrame(probs, columns=[f"prob_{c}" for c in cfg.CANCER_CLASSES])
+        df["true_label"] = labels
+        df["predicted"] = preds
+        df["correct"] = (labels == preds).astype(int)
+        df["confidence"] = probs.max(axis=1)
+        df.to_csv(os.path.join(cfg.METRICS_DIR, "probability_outputs.csv"), index=False)
+
+        report = classification_report(
+            labels, preds, labels=list(range(cfg.NUM_CANCER)),
+            target_names=cfg.CANCER_CLASSES, output_dict=True, zero_division=0,
+        )
+        label_counts = Counter(labels.tolist())
+        rows = []
+        for i, name in enumerate(cfg.CANCER_CLASSES):
+            r = report.get(name, {})
+            n = int(label_counts.get(i, 0))
+            correct = int(((labels == i) & (preds == i)).sum())
+            lo, hi = stats_mod.wilson_interval(correct, n, cfg.CI_ALPHA) if n else (0.0, 0.0)
+            rows.append({
+                "class": name, "support": n,
+                "precision": round(r.get("precision", 0.0), 4),
+                "recall": round(r.get("recall", 0.0), 4),
+                "f1": round(r.get("f1-score", 0.0), 4),
+                "recall_ci_low": round(lo, 4), "recall_ci_high": round(hi, 4),
+                "evaluated": n > 0,
+            })
+        pd.DataFrame(rows).to_csv(os.path.join(cfg.METRICS_DIR, "per_class_metrics.csv"), index=False)
+
+        summary = {
+            "headline_ci": ci,
+            "calibration": {k: v for k, v in cal.items() if not isinstance(v, np.ndarray)},
+            "classes_evaluated": [cfg.CANCER_CLASSES[i] for i in sorted(set(labels.tolist()))],
+            "classes_absent": [cfg.CANCER_CLASSES[i] for i in range(cfg.NUM_CANCER)
+                               if i not in set(labels.tolist())],
+        }
+        import json
+        with open(os.path.join(cfg.METRICS_DIR, "final_summary.json"), "w") as fh:
+            json.dump(summary, fh, indent=2, default=float)
+        print("Saved probability_outputs.csv, per_class_metrics.csv, final_summary.json")
+
+        if len(set(preds.tolist())) < 2 or float(df["confidence"].std()) < 1e-3:
+            print("  [WARNING] possible model collapse (single predicted class or flat confidence)")
+
+    # --- plots -----------------------------------------------------------
+    def _plot_confusion(self, y_true, y_pred):
+        cfg = self.config
+        cm = confusion_matrix(y_true, y_pred, labels=list(range(cfg.NUM_CANCER)))
+        cm_norm = cm.astype(float) / (cm.sum(axis=1, keepdims=True) + 1e-8)
+        fig, axes = plt.subplots(1, 2, figsize=(22, 9))
+        for ax, data, fmt, title in zip(
+            axes, [cm, cm_norm], ["d", ".2f"],
+            ["Confusion Matrix - Raw (Test)", "Confusion Matrix - Normalized (Test)"]):
+            sns.heatmap(data, annot=True, fmt=fmt, cmap="Blues",
+                        xticklabels=cfg.CANCER_CLASSES, yticklabels=cfg.CANCER_CLASSES,
+                        linewidths=0.5, ax=ax, cbar_kws={"shrink": 0.8})
+            ax.set_xlabel("Predicted"); ax.set_ylabel("True")
+            ax.set_title(title, fontweight="bold"); ax.tick_params(axis="x", rotation=45)
+        plt.tight_layout()
+        plt.savefig(os.path.join(cfg.PLOTS_DIR, "confusion_matrix_test.png"), dpi=150, bbox_inches="tight")
+        plt.close()
+        print("Saved confusion_matrix_test.png")
+
+    def _plot_convergence(self):
+        cfg = self.config
+        epochs = range(1, len(self.history["train_loss"]) + 1)
+        fig, axes = plt.subplots(2, 2, figsize=(16, 12))
+        for ax, tk, vk, title in [
+            (axes[0, 0], "train_loss", "val_loss", "Loss"),
+            (axes[0, 1], "train_acc", "val_acc", "Accuracy"),
+            (axes[1, 1], "train_f1", "val_f1", "F1")]:
+            ax.plot(epochs, self.history[tk], label="Train", linewidth=2)
+            ax.plot(epochs, self.history[vk], label="Val", linewidth=2)
+            ax.set_title(title); ax.set_xlabel("Epoch"); ax.legend(); ax.grid(True, alpha=0.3)
+        axes[1, 0].plot(epochs, self.history["lr"], color="green", linewidth=2)
+        axes[1, 0].set_title("Learning Rate"); axes[1, 0].set_yscale("log")
+        axes[1, 0].set_xlabel("Epoch"); axes[1, 0].grid(True, alpha=0.3)
+        plt.suptitle("Training Convergence", fontsize=15, fontweight="bold")
+        plt.tight_layout()
+        plt.savefig(os.path.join(cfg.PLOTS_DIR, "convergence_curves.png"), dpi=150, bbox_inches="tight")
+        plt.close()
+        print("Saved convergence_curves.png")
+
+    def _plot_overfitting(self):
+        cfg = self.config
+        n = len(self.history["overfit_score"])
+        epochs = np.arange(1, n + 1)
+        fig, axes = plt.subplots(1, 2, figsize=(16, 6))
+        axes[0].plot(epochs, self.history["overfit_score"], color="crimson", linewidth=2)
+        axes[0].axhline(0.3, color="orange", linestyle="--", label="warning")
+        axes[0].axhline(0.5, color="red", linestyle="--", label="critical")
+        axes[0].set_title("Overfitting Score"); axes[0].legend(); axes[0].grid(True, alpha=0.3)
+        gap = [max(0, t - v) for t, v in zip(self.history["train_acc"], self.history["val_acc"])]
+        axes[1].bar(epochs, gap, color="steelblue", alpha=0.75)
+        axes[1].axhline(0.1, color="orange", linestyle="--", label="10% gap")
+        axes[1].set_title("Train-Val Accuracy Gap"); axes[1].legend(); axes[1].grid(True, alpha=0.3, axis="y")
+        plt.suptitle("Training Diagnostics", fontsize=15, fontweight="bold")
+        plt.tight_layout()
+        plt.savefig(os.path.join(cfg.PLOTS_DIR, "overfitting_analysis.png"), dpi=150, bbox_inches="tight")
+        plt.close()
+        print("Saved overfitting_analysis.png")
