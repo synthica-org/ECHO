@@ -27,39 +27,46 @@ from src.data import (
     class_weights_for_loss,
     subsample_splits_by_patient,
 )
-from src.experiment import DataBundle, run_experiment
-from src.models import DiagnosticModel
-from src.train import Trainer
 from src.labels import LabelMapper, MORPHOLOGY_PRIOR_DIM
 
 
 def build_dataloaders(config: Config):
     from src.homologate import Homologator
     from src.cancer_corpus import CancerCorpusLoader
+    from src.experiment import DataBundle
+    from src.normalized_data import normalize_from_manifest
 
     config.create_dirs()
 
-    loader = DatasetLoader(config)
-    matek_root = find_image_root(config.MATEK_PATH)
-    bone = config.BONE_MARROW_PATH if os.path.exists(config.BONE_MARROW_PATH) else None
-    morph_df = loader.create_combined_dataset(
-        matek_path=matek_root, bone_marrow_path=bone
-    )
-    if not len(morph_df):
-        print(
-            f"\nERROR: no morphology data under {config.MATEK_PATH}. Run setup_datasets.py."
+    if os.path.exists(config.DATASET_MANIFEST):
+        print(f"\nUsing dataset manifest: {config.DATASET_MANIFEST}")
+        df = normalize_from_manifest(config, config.DATASET_MANIFEST)
+        if not len(df):
+            print("\nERROR: dataset manifest produced no normalized rows.")
+            sys.exit(1)
+    else:
+        loader = DatasetLoader(config)
+        matek_root = find_image_root(config.MATEK_PATH)
+        bone = config.BONE_MARROW_PATH if os.path.exists(config.BONE_MARROW_PATH) else None
+        morph_df = loader.create_combined_dataset(
+            matek_path=matek_root, bone_marrow_path=bone
         )
-        sys.exit(1)
-    morph_df["label_source"] = "morphology"
+        if not len(morph_df):
+            print(
+                f"\nERROR: no morphology data under {config.MATEK_PATH}. "
+                "Run setup_datasets.py or create data/datasets.json."
+            )
+            sys.exit(1)
+        morph_df["label_source"] = "morphology"
 
-    corpus_df = pd.DataFrame()
-    if config.USE_CANCER_CORPUS and os.path.exists(config.CANCER_CORPUS_PATH):
-        corpus_df = CancerCorpusLoader(config).load_cnmc(config.CANCER_CORPUS_PATH)
-    elif config.USE_CANCER_CORPUS:
-        print(f"warning: corpus missing at {config.CANCER_CORPUS_PATH}")
-        print("  run: python setup_datasets.py")
+        corpus_df = pd.DataFrame()
+        if config.USE_CANCER_CORPUS and os.path.exists(config.CANCER_CORPUS_PATH):
+            corpus_df = CancerCorpusLoader(config).load_cnmc(config.CANCER_CORPUS_PATH)
+        elif config.USE_CANCER_CORPUS:
+            print(f"warning: corpus missing at {config.CANCER_CORPUS_PATH}")
+            print("  run: python setup_datasets.py")
 
-    df = CancerCorpusLoader.merge_with_morphology(corpus_df, morph_df)
+        df = CancerCorpusLoader.merge_with_morphology(corpus_df, morph_df)
 
     train_df, val_df, test_df = split_by_patient(df, config)
 
@@ -195,7 +202,8 @@ def cmd_smoke(config: Config):
     from src import calibration, stats, explain, robustness
     from src.inverse import run_inverse
     from src.baselines import build_baseline, _infer
-    from src.models import VARIANTS
+    from src.models import DiagnosticModel, VARIANTS
+    from src.train import Trainer
 
     print("model forward + flow inverse")
     model = DiagnosticModel(config, variant="full")
@@ -244,6 +252,9 @@ def cmd_smoke(config: Config):
 
 
 def cmd_train(config):
+    from src.models import DiagnosticModel
+    from src.train import Trainer
+
     bundle = build_dataloaders(config)
     model = DiagnosticModel(config, variant="full")
     trainer = Trainer(
@@ -289,6 +300,8 @@ def cmd_benchmark(config):
 
 
 def cmd_experiment(config, sample_fraction=None, skip_ablation=False):
+    from src.experiment import run_experiment
+
     if sample_fraction is not None:
         config.SAMPLE_FRACTION = sample_fraction
         tag = f"sample{int(sample_fraction * 100)}"
@@ -319,6 +332,8 @@ def cmd_experiment(config, sample_fraction=None, skip_ablation=False):
 
 
 def _load_full(config, checkpoint):
+    from src.models import DiagnosticModel
+
     model = DiagnosticModel(config, variant="full")
     if checkpoint and os.path.exists(checkpoint):
         model.load_state_dict(
@@ -389,11 +404,22 @@ def main():
     p_ext.add_argument(
         "--checkpoint", default=os.path.join(Config.MODEL_DIR, "best_model.pth")
     )
+    p_norm = sub.add_parser("normalize-datasets")
+    p_norm.add_argument(
+        "--manifest",
+        default=Config.DATASET_MANIFEST,
+        help="JSON manifest listing separate datasets to normalize",
+    )
+    p_norm.add_argument(
+        "--out",
+        default=Config.NORMALIZED_DATA_DIR,
+        help="directory for normalized CSV exports",
+    )
     args = parser.parse_args()
 
     config = Config()
     set_global_seed(config.SEED, config.DETERMINISTIC)
-    if args.command != "smoke":
+    if args.command not in ("smoke", "normalize-datasets"):
         config.create_dirs()
         dump_run_config({"command": args.command})
 
@@ -419,6 +445,10 @@ def main():
         cmd_robustness(config, args.checkpoint)
     elif args.command == "external":
         cmd_external(config, args.checkpoint, args.path)
+    elif args.command == "normalize-datasets":
+        from src.normalized_data import normalize_from_manifest
+
+        normalize_from_manifest(config, args.manifest, args.out)
 
 
 if __name__ == "__main__":

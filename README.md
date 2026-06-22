@@ -76,14 +76,16 @@ epoch 1.
 
 ## Data pipeline
 
-1. **Load** — Matek-19 + optional bone marrow + optional C-NMC corpus (`cancer_corpus.py`).
-2. **Merge** — corpus rows keep direct ALL/Healthy labels; morphology rows fill missing classes.
-3. **Split** — `GroupShuffleSplit` on `patient_id` (70/15/15 train/val/test); hard assert no
+1. **Normalize** — optional manifest-driven exports keep datasets separate on disk while
+   converting them to the same canonical row schema (`DATA_NORMALIZATION.md`).
+2. **Load** — Matek-19 + optional PBC + optional bone marrow + optional C-NMC corpus.
+3. **Merge** — corpus rows keep direct ALL/Healthy labels; morphology rows fill missing classes.
+4. **Split** — `GroupShuffleSplit` on `patient_id` (70/15/15 train/val/test); hard assert no
    patient overlap. C-NMC patient ids from `UID_<pid>_…_(all|hem)` via `CNMC_PATIENT_REGEX`.
-4. **Subsample** — optional `SAMPLE_FRACTION` (e.g. 0.25) on train/val patients only; test fixed.
-5. **Homologate** — per-source RGB mean/std on train split → linear map to pooled reference
+5. **Subsample** — optional `SAMPLE_FRACTION` (e.g. 0.25) on train/val patients only; test fixed.
+6. **Homologate** — per-source RGB mean/std on train split → linear map to pooled reference
    (`homologate.py`), then ImageNet normalize in `CellDataset`.
-6. **Balanced eval** — downsample test to min-class count per cancer label for macro-F1 reporting
+7. **Balanced eval** — downsample test to min-class count per cancer label for macro-F1 reporting
    (`PRIMARY_EVAL_SPLIT=balanced_test`).
 
 Class weights: inverse frequency on train, capped at `CLASS_WEIGHT_CAP`. Train loader uses

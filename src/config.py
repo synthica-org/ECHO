@@ -213,7 +213,10 @@ class Config:
     METRICS_DIR = os.path.join(RESULTS_DIR, "metrics")
     BENCHMARK_DIR = os.path.join(RESULTS_DIR, "benchmarks")
     DATA_DIR = os.path.join(BASE_DIR, "data")
+    DATASET_MANIFEST = os.path.join(DATA_DIR, "datasets.json")
+    NORMALIZED_DATA_DIR = os.path.join(DATA_DIR, "normalized")
     MATEK_PATH = os.path.join(DATA_DIR, "matek19")
+    PBC_PATH = os.path.join(DATA_DIR, "pbc")
     BONE_MARROW_PATH = os.path.join(DATA_DIR, "bone_marrow")
     CANCER_CORPUS_PATH = os.path.join(
         DATA_DIR, "cancer_corpus", "leukemia_classification"
