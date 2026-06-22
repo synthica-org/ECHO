@@ -1,0 +1,28 @@
+{
+  "datasets": [
+    {
+      "name": "matek19",
+      "type": "matek19",
+      "path": "matek19",
+      "enabled": true
+    },
+    {
+      "name": "pbc",
+      "type": "pbc",
+      "path": "pbc",
+      "enabled": false
+    },
+    {
+      "name": "bone_marrow",
+      "type": "bone_marrow",
+      "path": "bone_marrow",
+      "enabled": true
+    },
+    {
+      "name": "cnmc",
+      "type": "cancer_corpus",
+      "path": "cancer_corpus/leukemia_classification",
+      "enabled": true
+    }
+  ]
+}

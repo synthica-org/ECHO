@@ -8,7 +8,6 @@ import numpy as np
 import pandas as pd
 import torch
 from torch.utils.data import Dataset
-import torchvision.transforms as transforms
 from PIL import Image
 from sklearn.model_selection import GroupShuffleSplit
 
@@ -436,6 +435,8 @@ class CellDataset(Dataset):
         self.config = config
         self.augment = augment
         self.homologator = homologator
+        import torchvision.transforms as transforms
+
         if augment:
             self.transform = transforms.Compose(
                 [
