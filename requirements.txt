@@ -1,5 +1,4 @@
-# Core scientific stack for the Inverse AI Diagnoser pipeline.
-# Versions are lower bounds known to work; pin exactly for camera-ready reproducibility.
+
 torch>=2.1
 torchvision>=0.16
 numpy>=1.24
@@ -10,8 +9,6 @@ pillow>=9.5
 tqdm>=4.65
 matplotlib>=3.7
 seaborn>=0.12
-
-# Optional. Imported lazily; the pipeline degrades gracefully if they are missing.
-thop>=0.1.1          # FLOP estimation for the architecture benchmark
-shap>=0.44           # SHAP attribution in src/explain.py
-grad-cam>=1.5        # reference Grad-CAM implementation (a local fallback is also provided)
+thop>=0.1.1 
+shap>=0.44
+grad-cam>=1.5  
