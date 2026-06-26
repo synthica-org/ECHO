@@ -14,9 +14,16 @@ data/
 results_v5/
 results_smoke/
 results_sample25/
+results_speedtest/
+results_deep10/
+results_full50/
 
 # Matplotlib cache (created when HOME/.matplotlib is read-only)
 .mpl_cache/
+.torch_cache/
+
+# Decoded/resized image pipeline cache
+.image_cache/
 
 # Kaggle credentials
 kaggle.json

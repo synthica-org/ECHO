@@ -1,0 +1,1061 @@
+{
+ "schema_version": 2,
+ "manifest_output": "data/datasets.json",
+ "normalized_output": "data/normalized",
+ "setup_instructions": {
+  "purpose": "Setup reads this file, downloads/registers datasets, and writes data/datasets.json for the training normalizer.",
+  "after_setup": [
+   "python run.py normalize-datasets --manifest data/datasets.json",
+   "python run.py fast-train",
+   "python run.py train"
+  ]
+ },
+ "canonical_columns": [
+  "dataset_name",
+  "source",
+  "image_path",
+  "cell_type",
+  "cell_type_idx",
+  "cancer_label",
+  "cancer_confidence",
+  "hema_stage",
+  "bmp_label",
+  "severity",
+  "prognosis",
+  "condition_vector",
+  "patient_id",
+  "has_patient_id",
+  "label_source"
+ ],
+ "leakage_policy": {
+  "classifier_inputs": "image pixels/features only",
+  "forbidden_fast_features": [
+   "cell_type",
+   "cell_type_idx",
+   "condition_vector",
+   "severity",
+   "prognosis",
+   "hema_stage",
+   "bmp_label",
+   "dataset_name",
+   "source",
+   "label_source"
+  ],
+  "auxiliary_loss_rule": "Only rows with label_source=morphology train cell-type/hema/BMP/severity/prognosis auxiliary heads."
+ },
+ "imbalance_policy": {
+  "split": "patient/group split searched across many random candidates for best class distribution",
+  "train_sampler": "class-balanced WeightedRandomSampler",
+  "loss": "effective-number class weights plus per-row cancer_confidence"
+ },
+ "datasets": [
+  {
+   "name": "matek19",
+   "enabled": true,
+   "dataset_type": "matek19",
+   "source": {
+    "name": "matek19",
+    "kind": "cell_morphology"
+   },
+   "storage": {
+    "path": "matek19",
+    "download": {
+     "provider": "kaggle",
+     "slug": "inhvnnhn/matek-19-dataset",
+     "required": true,
+     "min_images": 100
+    }
+   },
+   "normalization": {
+    "loader": "matek19",
+    "label_mode": "cell_folder",
+    "label_source": "morphology",
+    "default_cell_type": null,
+    "image_extensions": [
+     ".jpg",
+     ".jpeg",
+     ".png",
+     ".bmp",
+     ".tif",
+     ".tiff"
+    ]
+   },
+   "labels": {
+    "label_map": {},
+    "cell_type_map": "matek_classes",
+    "label_confidence": null,
+    "cancer_labels_are_direct_diagnosis": false
+   },
+   "split": {
+    "group_by": "patient_id",
+    "patient_id_regex": null,
+    "fallback_group": "image_path"
+   },
+   "training": {
+    "use_for_train": true,
+    "use_for_eval": true,
+    "allow_weak_cancer_labels": true,
+    "train_auxiliary_heads": true
+   }
+  },
+  {
+   "name": "pbc",
+   "enabled": false,
+   "dataset_type": "pbc",
+   "source": {
+    "name": "pbc",
+    "kind": "cell_morphology"
+   },
+   "storage": {
+    "path": "pbc",
+    "download": {
+     "provider": "manual",
+     "slug": null,
+     "required": false,
+     "min_images": 100
+    }
+   },
+   "normalization": {
+    "loader": "pbc",
+    "label_mode": "cell_folder",
+    "label_source": "morphology",
+    "default_cell_type": null,
+    "image_extensions": [
+     ".jpg",
+     ".jpeg",
+     ".png",
+     ".bmp",
+     ".tif",
+     ".tiff"
+    ]
+   },
+   "labels": {
+    "label_map": {
+     "basophil": "BAS",
+     "eosinophil": "EOS",
+     "lymphocyte": "LYT",
+     "monocyte": "MON",
+     "neutrophil": "NGS",
+     "ig": "MYO"
+    },
+    "cell_type_map": "pbc_to_matek",
+    "label_confidence": null,
+    "cancer_labels_are_direct_diagnosis": false
+   },
+   "split": {
+    "group_by": "patient_id",
+    "patient_id_regex": null,
+    "fallback_group": "image_path"
+   },
+   "training": {
+    "use_for_train": true,
+    "use_for_eval": true,
+    "allow_weak_cancer_labels": true,
+    "train_auxiliary_heads": true
+   }
+  },
+  {
+   "name": "bone_marrow",
+   "enabled": true,
+   "dataset_type": "bone_marrow",
+   "source": {
+    "name": "bone_marrow",
+    "kind": "cell_morphology"
+   },
+   "storage": {
+    "path": "bone_marrow",
+    "download": {
+     "provider": "kaggle",
+     "slug": "andrewmvd/bone-marrow-cell-classification",
+     "required": false,
+     "min_images": 100
+    }
+   },
+   "normalization": {
+    "loader": "bone_marrow",
+    "label_mode": "cell_folder",
+    "label_source": "morphology",
+    "default_cell_type": null,
+    "image_extensions": [
+     ".jpg",
+     ".jpeg",
+     ".png",
+     ".bmp",
+     ".tif",
+     ".tiff"
+    ]
+   },
+   "labels": {
+    "label_map": {
+     "myb": "MYB",
+     "myeloblast": "MYB",
+     "pmo": "PMO",
+     "promyelocyte": "PMO",
+     "myo": "MYO",
+     "myelocyte": "MYO",
+     "mmz": "MMZ",
+     "metamyelocyte": "MMZ",
+     "ngb": "NGB",
+     "band": "NGB",
+     "ngs": "NGS",
+     "segmented": "NGS",
+     "eos": "EOS",
+     "eosinophil": "EOS",
+     "bas": "BAS",
+     "basophil": "BAS",
+     "mon": "MON",
+     "monocyte": "MON",
+     "lyt": "LYT",
+     "lymphocyte": "LYT",
+     "lya": "LYA",
+     "ebo": "EBO",
+     "erythroblast": "EBO",
+     "ksc": "KSC",
+     "smudge": "KSC",
+     "mob": "MOB",
+     "monoblast": "MOB",
+     "pmb": "PMB"
+    },
+    "cell_type_map": "bone_marrow_to_matek",
+    "label_confidence": null,
+    "cancer_labels_are_direct_diagnosis": false
+   },
+   "split": {
+    "group_by": "patient_id",
+    "patient_id_regex": null,
+    "fallback_group": "image_path"
+   },
+   "training": {
+    "use_for_train": true,
+    "use_for_eval": true,
+    "allow_weak_cancer_labels": true,
+    "train_auxiliary_heads": true
+   }
+  },
+  {
+   "name": "cnmc",
+   "enabled": true,
+   "dataset_type": "cancer_corpus",
+   "source": {
+    "name": "cnmc",
+    "kind": "diagnosis"
+   },
+   "storage": {
+    "path": "cancer_corpus/leukemia_classification",
+    "download": {
+     "provider": "kaggle",
+     "slug": "andrewmvd/leukemia-classification",
+     "required": true,
+     "min_images": 500
+    }
+   },
+   "normalization": {
+    "loader": "cancer_corpus",
+    "label_mode": "cancer_folder",
+    "label_source": "diagnosis",
+    "default_cell_type": null,
+    "image_extensions": [
+     ".jpg",
+     ".jpeg",
+     ".png",
+     ".bmp",
+     ".tif",
+     ".tiff"
+    ]
+   },
+   "labels": {
+    "label_map": {
+     "hem": "Healthy",
+     "healthy": "Healthy",
+     "normal": "Healthy",
+     "all": "ALL",
+     "acute_lymphoblastic": "ALL",
+     "lymphoblast": "ALL"
+    },
+    "cell_type_map": "diagnosis_proxy_cell_type",
+    "label_confidence": 1.0,
+    "cancer_labels_are_direct_diagnosis": true
+   },
+   "split": {
+    "group_by": "patient_id",
+    "patient_id_regex": "UID_(?P<pid>[A-Za-z0-9]+)_\\d+_\\d+_(all|hem)",
+    "fallback_group": "image_path"
+   },
+   "training": {
+    "use_for_train": true,
+    "use_for_eval": true,
+    "allow_weak_cancer_labels": false,
+    "train_auxiliary_heads": false
+   }
+  },
+  {
+   "name": "cptac_aml",
+   "enabled": false,
+   "dataset_type": "clinical_metadata_table",
+   "comment": "AML with real per-patient clinical data -> the one open source that can fill the condition vector. Bone-marrow slide microscopy. Confirm which clinical columns ship and map them in condition_vector.features.",
+   "source": {
+    "name": "cptac_aml",
+    "kind": "diagnosis",
+    "origin": "TCIA CPTAC-AML",
+    "doi": "10.7937/TCIA.2019.B6FOE619",
+    "url": "https://www.cancerimagingarchive.net/collection/cptac-aml/",
+    "license": "TCIA / CC-BY"
+   },
+   "storage": {
+    "path": "cptac_aml",
+    "metadata_table": "metadata.csv",
+    "image_root": "images",
+    "download": {
+     "provider": "tcia",
+     "required": false,
+     "min_images": 50
+    }
+   },
+   "normalization": {
+    "loader": "clinical_metadata_table",
+    "label_mode": "metadata_table",
+    "label_source": "diagnosis",
+    "default_cell_type": "NGS"
+   },
+   "labels": {
+    "label_map": {
+     "aml": "AML",
+     "acute_myeloid_leukemia": "AML"
+    },
+    "cancer_labels_are_direct_diagnosis": true
+   },
+   "split": {
+    "group_by": "patient_id",
+    "patient_id_regex": null,
+    "fallback_group": "image_path"
+   },
+   "training": {
+    "use_for_train": true,
+    "use_for_eval": true,
+    "allow_weak_cancer_labels": false,
+    "train_auxiliary_heads": false
+   }
+  },
+  {
+   "name": "pbc_barcelona",
+   "enabled": false,
+   "dataset_type": "generic_image_tree",
+   "comment": "Healthy / non-malignant peripheral blood cells (Acevedo 2020).",
+   "source": {
+    "name": "pbc_barcelona",
+    "kind": "diagnosis",
+    "origin": "Acevedo et al. 2020",
+    "doi": "10.17632/snkd93bnjr.1",
+    "url": "https://data.mendeley.com/datasets/snkd93bnjr/1",
+    "license": "CC-BY-4.0"
+   },
+   "storage": {
+    "path": "pbc_barcelona",
+    "download": {
+     "provider": "mendeley",
+     "required": false,
+     "min_images": 100
+    }
+   },
+   "normalization": {
+    "loader": "generic_image_tree",
+    "label_mode": "cancer_folder",
+    "label_source": "diagnosis",
+    "default_cell_type": "NGS"
+   },
+   "labels": {
+    "label_map": {
+     "basophil": "Healthy",
+     "eosinophil": "Healthy",
+     "lymphocyte": "Healthy",
+     "monocyte": "Healthy",
+     "neutrophil": "Healthy",
+     "ig": "Healthy",
+     "platelet": "Healthy",
+     "erythroblast": "Healthy"
+    },
+    "cancer_labels_are_direct_diagnosis": true
+   },
+   "split": {
+    "group_by": "patient_id",
+    "patient_id_regex": null,
+    "fallback_group": "image_path"
+   },
+   "training": {
+    "use_for_train": true,
+    "use_for_eval": true,
+    "allow_weak_cancer_labels": false,
+    "train_auxiliary_heads": false
+   }
+  },
+  {
+   "name": "mds_bone_marrow",
+   "enabled": true,
+   "dataset_type": "generic_image_tree",
+   "comment": "MDS: 25,009 bone-marrow cell images from 125 MDS patients (Sci Data 2025). Every patient is MDS-diagnosed. Confirm figshare license + whether a per-patient clinical table ships.",
+   "source": {
+    "name": "mds_bone_marrow",
+    "kind": "diagnosis",
+    "origin": "Scientific Data 2025 (s41597-025-06027-z)",
+    "doi": "10.6084/m9.figshare.28737170.v1",
+    "url": "https://doi.org/10.6084/m9.figshare.28737170.v1",
+    "license": "CC BY 4.0"
+   },
+   "storage": {
+    "path": "mds_bone_marrow",
+    "download": {
+     "provider": "figshare",
+     "url": "https://ndownloader.figshare.com/files/53444426",
+     "required": false,
+     "min_images": 1000
+    }
+   },
+   "normalization": {
+    "loader": "generic_image_tree",
+    "label_mode": "cancer_folder",
+    "label_source": "diagnosis",
+    "default_cell_type": "EBO",
+    "image_extensions": [
+     ".jpg",
+     ".jpeg",
+     ".png",
+     ".bmp",
+     ".tif",
+     ".tiff"
+    ]
+   },
+   "labels": {
+    "label_map": {
+     "mds": "MDS",
+     "myelodysplastic": "MDS",
+     "myelodysplastic_syndrome": "MDS"
+    },
+    "default_label": "MDS",
+    "cancer_labels_are_direct_diagnosis": true,
+    "label_confidence": 1.0
+   },
+   "split": {
+    "group_by": "patient_id",
+    "patient_id_regex": null,
+    "fallback_group": "image_path"
+   },
+   "training": {
+    "use_for_train": true,
+    "use_for_eval": true,
+    "allow_weak_cancer_labels": false,
+    "train_auxiliary_heads": false
+   }
+  },
+  {
+   "name": "cll_lymphoma",
+   "enabled": true,
+   "dataset_type": "generic_image_tree",
+   "source": {
+    "name": "cll_lymphoma",
+    "kind": "diagnosis",
+    "origin": "Kaggle \u2014 andrewmvd/malignant-lymphoma-classification",
+    "kaggle_slug": "andrewmvd/malignant-lymphoma-classification",
+    "url": "https://www.kaggle.com/datasets/andrewmvd/malignant-lymphoma-classification",
+    "license": "CC BY (verify)",
+    "modality_note": "Bone marrow / lymph node tissue histopathology TIFF slides \u2014 different modality from peripheral blood smears. Color homologation applied automatically."
+   },
+   "storage": {
+    "path": "cll_lymphoma",
+    "download": {
+     "provider": "kaggle",
+     "slug": "andrewmvd/malignant-lymphoma-classification",
+     "required": false,
+     "min_images": 10
+    }
+   },
+   "normalization": {
+    "loader": "generic_image_tree",
+    "label_mode": "cancer_folder",
+    "label_source": "diagnosis",
+    "default_cell_type": "LYT",
+    "image_extensions": [
+     ".jpg",
+     ".jpeg",
+     ".png",
+     ".bmp",
+     ".tif",
+     ".tiff"
+    ]
+   },
+   "labels": {
+    "label_map": {
+     "cll": "CLL",
+     "chronic_lymphocytic": "CLL",
+     "chronic_lymphocytic_leukemia": "CLL"
+    },
+    "label_confidence": 1.0,
+    "cancer_labels_are_direct_diagnosis": true
+   },
+   "split": {
+    "group_by": "patient_id",
+    "patient_id_regex": null,
+    "fallback_group": "image_path"
+   },
+   "training": {
+    "use_for_train": true,
+    "use_for_eval": true,
+    "allow_weak_cancer_labels": false,
+    "train_auxiliary_heads": false
+   }
+  },
+  {
+   "name": "mpn_histopathology",
+   "enabled": false,
+   "dataset_type": "generic_image_tree",
+   "comment": "MPN: Ph-negative MPN bone-marrow trephine histopathology (ET/PV/PMF), 300 images. NOTE: tissue histopathology, a different modality from single-cell smears -- run shortcut-audit; modality is the main confound.",
+   "source": {
+    "name": "mpn_histopathology",
+    "kind": "diagnosis",
+    "origin": "Data in Brief 2023",
+    "doi": "10.17632/hbdh66ws8d.1",
+    "url": "https://data.mendeley.com/datasets/hbdh66ws8d/1",
+    "license": "CC-BY-4.0"
+   },
+   "storage": {
+    "path": "mpn_histopathology",
+    "download": {
+     "provider": "mendeley",
+     "required": false,
+     "min_images": 100
+    }
+   },
+   "normalization": {
+    "loader": "generic_image_tree",
+    "label_mode": "cancer_folder",
+    "label_source": "diagnosis",
+    "default_cell_type": "BAS"
+   },
+   "labels": {
+    "label_map": {
+     "et": "MPN",
+     "essential_thrombocythemia": "MPN",
+     "pv": "MPN",
+     "polycythemia_vera": "MPN",
+     "mf": "MPN",
+     "myelofibrosis": "MPN",
+     "primary_myelofibrosis": "MPN"
+    },
+    "default_label": "MPN",
+    "cancer_labels_are_direct_diagnosis": true
+   },
+   "split": {
+    "group_by": "patient_id",
+    "patient_id_regex": null,
+    "fallback_group": "image_path"
+   },
+   "training": {
+    "use_for_train": true,
+    "use_for_eval": true,
+    "allow_weak_cancer_labels": false,
+    "train_auxiliary_heads": false
+   }
+  },
+  {
+   "name": "leukemia_attri",
+   "enabled": false,
+   "dataset_type": "generic_image_tree",
+   "comment": "CLL + CML (and ALL/AML) peripheral blood smears (MICCAI 2024). Diagnosis is per patient/source; arrange images into ALL/AML/CLL/CML folders. License unstated -- confirm reuse terms before redistribution.",
+   "source": {
+    "name": "leukemia_attri",
+    "kind": "diagnosis",
+    "origin": "Rehman et al., MICCAI 2024 (LeukemiaAttri)",
+    "doi": "10.1007/978-3-031-72384-1_52",
+    "url": "https://github.com/intelligentMachines-ITU/Blood-Cancer-Dataset-Lukemia-Attri-MICCAI-2024",
+    "license": "unconfirmed -- request permission"
+   },
+   "storage": {
+    "path": "leukemia_attri",
+    "download": {
+     "provider": "github_drive",
+     "required": false,
+     "min_images": 200
+    }
+   },
+   "normalization": {
+    "loader": "generic_image_tree",
+    "label_mode": "cancer_folder",
+    "label_source": "diagnosis",
+    "default_cell_type": "LYT"
+   },
+   "labels": {
+    "label_map": {
+     "all": "ALL",
+     "aml": "AML",
+     "cll": "CLL",
+     "cml": "CML"
+    },
+    "cancer_labels_are_direct_diagnosis": true
+   },
+   "split": {
+    "group_by": "patient_id",
+    "patient_id_regex": null,
+    "fallback_group": "image_path"
+   },
+   "training": {
+    "use_for_train": true,
+    "use_for_eval": true,
+    "allow_weak_cancer_labels": false,
+    "train_auxiliary_heads": false
+   }
+  },
+  {
+   "name": "new_external_dataset",
+   "enabled": false,
+   "dataset_type": "generic_image_tree",
+   "source": {
+    "name": "new_external_dataset",
+    "kind": "diagnosis"
+   },
+   "storage": {
+    "path": "external_dataset",
+    "download": {
+     "provider": "manual",
+     "slug": null,
+     "required": false,
+     "min_images": 100
+    }
+   },
+   "normalization": {
+    "loader": "generic_image_tree",
+    "label_mode": "cancer_folder",
+    "label_source": "diagnosis",
+    "default_cell_type": null,
+    "image_extensions": [
+     ".jpg",
+     ".jpeg",
+     ".png",
+     ".bmp",
+     ".tif",
+     ".tiff"
+    ]
+   },
+   "labels": {
+    "label_map": {
+     "healthy": "Healthy",
+     "normal": "Healthy",
+     "aml": "AML",
+     "cml": "CML",
+     "all": "ALL",
+     "cll": "CLL",
+     "mds": "MDS",
+     "mpn": "MPN"
+    },
+    "cell_type_map": "diagnosis_proxy_cell_type",
+    "label_confidence": 1.0,
+    "cancer_labels_are_direct_diagnosis": true
+   },
+   "split": {
+    "group_by": "patient_id",
+    "patient_id_regex": null,
+    "fallback_group": "image_path"
+   },
+   "training": {
+    "use_for_train": true,
+    "use_for_eval": true,
+    "allow_weak_cancer_labels": false,
+    "train_auxiliary_heads": false
+   }
+  },
+  {
+   "name": "trusted_hematology_controlled",
+   "enabled": false,
+   "dataset_type": "controlled_hematology_table",
+   "source": {
+    "name": "trusted_hematology_controlled",
+    "kind": "controlled_clinical_diagnosis",
+    "recommended_sources": [
+     "GDC BEATAML1.0-COHORT for molecular/clinical biomarkers",
+     "GDC TARGET AML/ALL for pediatric leukemia molecular/clinical labels",
+     "institutional or data-use-agreement image export with patient-level smear/slide image paths"
+    ],
+    "access_note": "This entry is for legally obtained controlled-access data. Do not fabricate image paths or biomarkers."
+   },
+   "storage": {
+    "path": "trusted_hematology_controlled",
+    "metadata_table": "metadata.csv",
+    "image_root": "images",
+    "download": {
+     "provider": "manual_controlled_access",
+     "slug": null,
+     "required": false,
+     "min_images": 1000
+    }
+   },
+   "normalization": {
+    "loader": "controlled_hematology_table",
+    "label_mode": "metadata_table",
+    "label_source": "diagnosis",
+    "default_cell_type": "NGS",
+    "image_columns": [
+     "single_cell_image",
+     "roi_image",
+     "wsi_tile_image"
+    ],
+    "image_kind_map": {
+     "single_cell_image": "single_cell",
+     "roi_image": "multicell_roi",
+     "wsi_tile_image": "bone_marrow_wsi_tile"
+    },
+    "column_map": {
+     "patient_id": "patient_id",
+     "diagnosis": "diagnosis",
+     "cancer_subtype": "subtype",
+     "label_confidence": "label_confidence",
+     "cell_type": "cell_type",
+     "label_source": "label_source"
+    },
+    "image_extensions": [
+     ".jpg",
+     ".jpeg",
+     ".png",
+     ".bmp",
+     ".tif",
+     ".tiff",
+     ".dcm"
+    ]
+   },
+   "labels": {
+    "label_map": {
+     "healthy": "Healthy",
+     "normal": "Healthy",
+     "no_malignancy": "Healthy",
+     "control": "Healthy",
+     "aml": "AML",
+     "acute_myeloid_leukemia": "AML",
+     "cml": "CML",
+     "chronic_myeloid_leukemia": "CML",
+     "all": "ALL",
+     "acute_lymphoblastic_leukemia": "ALL",
+     "cll": "CLL",
+     "chronic_lymphocytic_leukemia": "CLL",
+     "mds": "MDS",
+     "myelodysplastic_syndrome": "MDS",
+     "mpn": "MPN",
+     "myeloproliferative_neoplasm": "MPN",
+     "chronic_myeloproliferative_disorder": "MPN"
+    },
+    "cell_type_map": {},
+    "label_confidence": 1.0,
+    "cancer_labels_are_direct_diagnosis": true
+   },
+   "condition_vector": {
+    "base": "clinical_only",
+    "features": [
+     {
+      "column": "blast_pct",
+      "index": 0,
+      "scale": 100,
+      "clip": [
+       0,
+       1
+      ],
+      "missing": 0
+     },
+     {
+      "column": "wbc",
+      "index": 1,
+      "transform": "log1p",
+      "scale": 8,
+      "clip": [
+       0,
+       1
+      ],
+      "missing": 0
+     },
+     {
+      "column": "hemoglobin",
+      "index": 2,
+      "scale": 20,
+      "clip": [
+       0,
+       1
+      ],
+      "missing": 0
+     },
+     {
+      "column": "platelets",
+      "index": 3,
+      "transform": "log1p",
+      "scale": 8,
+      "clip": [
+       0,
+       1
+      ],
+      "missing": 0
+     },
+     {
+      "column": "ldh",
+      "index": 4,
+      "transform": "log1p",
+      "scale": 8,
+      "clip": [
+       0,
+       1
+      ],
+      "missing": 0
+     },
+     {
+      "column": "urate",
+      "index": 5,
+      "scale": 15,
+      "clip": [
+       0,
+       1
+      ],
+      "missing": 0
+     },
+     {
+      "column": "rbc",
+      "index": 6,
+      "scale": 8,
+      "clip": [
+       0,
+       1
+      ],
+      "missing": 0
+     },
+     {
+      "column": "hematocrit",
+      "index": 7,
+      "scale": 60,
+      "clip": [
+       0,
+       1
+      ],
+      "missing": 0
+     },
+     {
+      "column": "mcv",
+      "index": 8,
+      "scale": 130,
+      "clip": [
+       0,
+       1
+      ],
+      "missing": 0
+     },
+     {
+      "column": "mch",
+      "index": 9,
+      "scale": 45,
+      "clip": [
+       0,
+       1
+      ],
+      "missing": 0
+     },
+     {
+      "column": "mchc",
+      "index": 10,
+      "scale": 45,
+      "clip": [
+       0,
+       1
+      ],
+      "missing": 0
+     },
+     {
+      "column": "rdw",
+      "index": 11,
+      "scale": 30,
+      "clip": [
+       0,
+       1
+      ],
+      "missing": 0
+     },
+     {
+      "column": "creatinine",
+      "index": 12,
+      "scale": 3,
+      "clip": [
+       0,
+       1
+      ],
+      "missing": 0
+     },
+     {
+      "column": "alt",
+      "index": 13,
+      "transform": "log1p",
+      "scale": 7,
+      "clip": [
+       0,
+       1
+      ],
+      "missing": 0
+     },
+     {
+      "column": "ast",
+      "index": 14,
+      "transform": "log1p",
+      "scale": 7,
+      "clip": [
+       0,
+       1
+      ],
+      "missing": 0
+     },
+     {
+      "column": "neutrophil_pct",
+      "index": 15,
+      "scale": 100,
+      "clip": [
+       0,
+       1
+      ],
+      "missing": 0
+     },
+     {
+      "column": "lymphocyte_pct",
+      "index": 16,
+      "scale": 100,
+      "clip": [
+       0,
+       1
+      ],
+      "missing": 0
+     },
+     {
+      "column": "monocyte_pct",
+      "index": 17,
+      "scale": 100,
+      "clip": [
+       0,
+       1
+      ],
+      "missing": 0
+     },
+     {
+      "column": "eosinophil_pct",
+      "index": 18,
+      "scale": 100,
+      "clip": [
+       0,
+       1
+      ],
+      "missing": 0
+     },
+     {
+      "column": "basophil_pct",
+      "index": 19,
+      "scale": 100,
+      "clip": [
+       0,
+       1
+      ],
+      "missing": 0
+     },
+     {
+      "column": "granulocyte_pct",
+      "index": 20,
+      "scale": 100,
+      "clip": [
+       0,
+       1
+      ],
+      "missing": 0
+     },
+     {
+      "column": "granule_size",
+      "index": 21,
+      "scale": 1,
+      "clip": [
+       0,
+       1
+      ],
+      "missing": 0
+     },
+     {
+      "column": "marrow_blast_pct",
+      "index": 22,
+      "scale": 100,
+      "clip": [
+       0,
+       1
+      ],
+      "missing": 0
+     },
+     {
+      "column": "dysplasia_score",
+      "index": 23,
+      "scale": 1,
+      "clip": [
+       0,
+       1
+      ],
+      "missing": 0
+     },
+     {
+      "column": "molecular_risk_score",
+      "index": 24,
+      "scale": 1,
+      "clip": [
+       0,
+       1
+      ],
+      "missing": 0
+     }
+    ]
+   },
+   "data_contract": {
+    "purpose": "Paper-ready controlled cohort gate. The dataset is not considered conclusion-ready until this contract passes.",
+    "required_cancer_classes": [
+     "Healthy",
+     "AML",
+     "CML",
+     "ALL",
+     "CLL",
+     "MDS",
+     "MPN"
+    ],
+    "required_image_columns": [
+     "single_cell_image",
+     "roi_image",
+     "wsi_tile_image"
+    ],
+    "required_metadata_columns": [
+     "patient_id",
+     "diagnosis",
+     "subtype"
+    ],
+    "required_biomarkers": [
+     "blast_pct",
+     "wbc",
+     "hemoglobin",
+     "platelets",
+     "ldh",
+     "neutrophil_pct",
+     "lymphocyte_pct",
+     "granule_size",
+     "marrow_blast_pct",
+     "dysplasia_score",
+     "molecular_risk_score"
+    ],
+    "minimum_rows": 1000,
+    "minimum_patients": 200,
+    "minimum_patients_per_class": 20,
+    "minimum_biomarker_coverage": 0.8,
+    "minimum_image_column_coverage": 0.5,
+    "require_existing_images": true,
+    "require_direct_label_source": true
+   },
+   "split": {
+    "group_by": "patient_id",
+    "patient_id_regex": null,
+    "fallback_group": "image_path"
+   },
+   "training": {
+    "use_for_train": true,
+    "use_for_eval": true,
+    "allow_weak_cancer_labels": false,
+    "train_auxiliary_heads": false
+   }
+  }
+ ]
+}

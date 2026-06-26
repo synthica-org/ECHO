@@ -1,7 +1,7 @@
 from typing import Callable, Tuple
 
 import numpy as np
-from sklearn.metrics import accuracy_score, f1_score, balanced_accuracy_score
+from sklearn.metrics import accuracy_score, f1_score, recall_score
 
 
 def wilson_interval(successes: int, n: int, alpha: float = 0.05) -> Tuple[float, float]:
@@ -29,9 +29,10 @@ def bootstrap_metric(
     y_pred = np.asarray(y_pred)
     rng = np.random.default_rng(seed)
     n = len(y_true)
-    point = float(metric_fn(y_true, y_pred))
     if n == 0:
         return {"point": 0.0, "lower": 0.0, "upper": 0.0, "n": 0}
+    point = float(metric_fn(y_true, y_pred))
+    n_resamples = max(int(n_resamples), 1)
     samples = np.empty(n_resamples)
     for i in range(n_resamples):
         idx = rng.integers(0, n, n)
@@ -47,15 +48,23 @@ def metrics_with_ci(
     n_resamples: int = 2000,
     alpha: float = 0.05,
     seed: int = 42,
+    labels=None,
 ) -> dict:
+    y_true = np.asarray(y_true)
+    y_pred = np.asarray(y_pred)
+    if labels is None:
+        label_ids = sorted(set(y_true.tolist()) | set(y_pred.tolist()))
+    else:
+        label_ids = list(labels)
+
     def acc(a, b):
         return accuracy_score(a, b)
 
     def macro_f1(a, b):
-        return f1_score(a, b, average="macro", zero_division=0)
+        return f1_score(a, b, labels=label_ids, average="macro", zero_division=0)
 
     def bal_acc(a, b):
-        return balanced_accuracy_score(a, b)
+        return recall_score(a, b, labels=label_ids, average="macro", zero_division=0)
 
     return {
         "accuracy": bootstrap_metric(y_true, y_pred, acc, n_resamples, alpha, seed),

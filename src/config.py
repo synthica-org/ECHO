@@ -16,6 +16,13 @@ def configure_matplotlib_cache():
         os.environ["MPLCONFIGDIR"] = cache_dir
 
 
+def configure_torch_cache():
+    if "TORCH_HOME" not in os.environ:
+        cache_dir = os.path.join(Config.BASE_DIR, ".torch_cache")
+        os.makedirs(cache_dir, exist_ok=True)
+        os.environ["TORCH_HOME"] = cache_dir
+
+
 def set_global_seed(seed: int, deterministic: bool = True):
     import torch
 
@@ -80,6 +87,13 @@ class Config:
 
     IMAGE_SIZE = 224
     IN_CHANNELS = 3
+
+    # Lossless cache of the deterministic part of the input pipeline (decode +
+    # homologation + the first deterministic Resize). Bit-identical to live decoding;
+    # only worth it when decoding dominates (large WSI/TIFF tiles). For the small
+    # single-cell crops here augmentation dominates, so it is off by default.
+    USE_IMAGE_CACHE = False
+    IMAGE_CACHE_DIR = None  # defaults to BASE_DIR/.image_cache
 
     MATEK_CLASSES = [
         "BAS",
@@ -147,6 +161,8 @@ class Config:
     LEARNING_RATE = 1e-4
     WEIGHT_DECAY = 5e-4
     NUM_EPOCHS = 40
+    MAX_TRAIN_BATCHES_PER_EPOCH = None
+    MAX_VAL_BATCHES_PER_EPOCH = None
     WARMUP_EPOCHS = 5
     LABEL_SMOOTHING = 0.1
     FOCAL_GAMMA = 2.0
@@ -155,7 +171,21 @@ class Config:
     )
     MIXUP_ALPHA = 0.2
     EARLY_STOP_PATIENCE = 8
+    EARLY_STOP_MIN_DELTA = 1e-4
+    OVERFIT_GAP_LIMIT = 0.20
+    OVERFIT_PATIENCE = 3
     GRAD_CLIP_NORM = 2.0
+
+    AUTO_PERFORMANCE_TUNING = True
+    USE_AMP = True
+    USE_CHANNELS_LAST = True
+    USE_TORCH_COMPILE = False
+    DATALOADER_WORKERS = -1
+    PREFETCH_FACTOR = 2
+    PERSISTENT_WORKERS = True
+    PIN_MEMORY = True
+    NON_BLOCKING_DEVICE_TRANSFER = True
+    SPEED_STABILITY_WARN_RATIO = 1.20
 
     PRETRAINED = True
 
@@ -172,7 +202,8 @@ class Config:
     FLOW_HIDDEN = 256
     FLOW_DROPOUT = 0.3
     FLOW_NLL_WEIGHT = 0.05 
-    FLOW_BLEND = 0.0
+    FLOW_BLEND = 0.25
+    COMPUTE_FLOW_CLASSIFIER = True
     FUSION_BLEND = 0.25 
     FUSION_LOSS_WEIGHT = 0.35
 
@@ -187,19 +218,75 @@ class Config:
     PROGNOSIS_WEIGHT = 0.6
     BMP_WEIGHT = 0.5
     CELL_TYPE_WEIGHT = 0.5
+    USE_LABEL_CONFIDENCE_WEIGHTS = True
+    MIN_LABEL_CONFIDENCE_WEIGHT = 0.20
+    AUXILIARY_LOSS_REQUIRES_MORPHOLOGY_LABELS = True
     USE_WEIGHTED_SAMPLER = True
     USE_CLASS_WEIGHTED_LOSS = True
+    CLASS_WEIGHT_METHOD = "effective_number"
+    CLASS_WEIGHT_BETA = 0.999
     CLASS_WEIGHT_CAP = 50.0
     NN_WARMUP_EPOCHS = 3
+    # how many train batches of branch embeddings to fit the embedded classical
+    # models on; the deep features are dense so a few hundred batches is plenty and
+    # keeps the second-stage fit from crawling over the whole corpus.
+    EMBEDDED_FIT_MAX_BATCHES = 200
+    # The differentiable per-branch classical heads (logistic + soft tree) are not
+    # wired into the training loss, so computing them on every forward only burns
+    # FLOPs.  Leave this off and the default train/eval path skips them with no change
+    # to the loss, gradients, or any reported metric; flip it on only if you actually
+    # fold those head logits into the objective.
+    COMPUTE_BRANCH_HEADS = False
+
+    # Patient-level multiple-instance learning. When on, a "batch" is a handful of
+    # patients, each a bag of cell/field instances, and the loss is on the pooled
+    # patient prediction rather than on individual cells.
+    USE_MIL = False
+    MIL_POOL_MODE = "attention"  # attention | mean | max
+    MIL_MAX_INSTANCES_PER_BAG = 32
+    MIL_BAGS_PER_BATCH = 4
     BOOTSTRAP_RESAMPLES = 2000
     CI_ALPHA = 0.05 
     PRIMARY_EVAL_SPLIT = "balanced_test"
+    BALANCED_EVAL_UNIT = "patient"
+    BALANCED_EVAL_MAX_IMAGES_PER_PATIENT = 1
+    BALANCED_EVAL_MAX_PATIENTS_PER_CLASS = None
+    DIRECT_DIAGNOSIS_LABEL_SOURCES = [
+        "diagnosis",
+        "clinical",
+        "clinical_diagnosis",
+        "pathology",
+        "molecular",
+        "controlled_clinical_diagnosis",
+    ]
+    MIN_DIRECT_DIAGNOSIS_PATIENTS_PER_CLASS = 5
 
     SAMPLE_FRACTION = None 
 
     TRAIN_RATIO = 0.70
     VAL_RATIO = 0.15
+    SPLIT_SEARCH_TRIES = 64
     PATIENT_ID_REGEX = None
+
+    FAST_FEATURE_MODE = "image"
+    FAST_FEATURE_IMAGE_SIZE = 64
+    FAST_MAX_TRAIN_SAMPLES = 20000
+    FAST_MAX_EVAL_SAMPLES = 10000
+    FAST_BOOTSTRAP_RESAMPLES = 500
+    FAST_USE_SOURCE_FEATURES = False
+    ALLOW_TARGET_DERIVED_FAST_FEATURES = False
+    LEAKAGE_GUARD_STRICT = True
+    ENABLE_XGBOOST = False
+    FAST_MODEL_NAMES = [
+        "decision_tree",
+        "random_forest",
+        "extra_trees",
+        "hist_gradient_boosting",
+        "logistic_regression",
+        "linear_svm",
+        "xgboost",
+    ]
+
     BENCHMARK_WARMUP_BATCHES = 3
     BENCHMARK_REPEATS = 5
     BENCHMARK_MAX_BATCHES = 32
@@ -255,3 +342,4 @@ class Config:
 
 
 Config.DEVICE = Config._resolve_device()
+configure_torch_cache()

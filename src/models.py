@@ -8,6 +8,9 @@ import torchvision.models as tvm
 
 from .config import Config
 from .fusion import FusionStack
+from .embedded_ml import BranchClassicalHeads
+from .mil import PatientAggregator
+from .labels import MORPHOLOGY_PRIOR_DIM
 
 VARIANTS = ("full", "yolo_cnn", "cnn_cinn", "yolo_cinn")
 
@@ -17,17 +20,13 @@ class MorphBranch(nn.Module):
         super().__init__()
         self.features = nn.Sequential(
             nn.Conv2d(3, 32, 3, stride=2, padding=1, bias=False),
-            nn.BatchNorm2d(32),
-            nn.SiLU(inplace=True),
+            nn.BatchNorm2d(32), nn.SiLU(inplace=True),
             nn.Conv2d(32, 64, 3, stride=2, padding=1, bias=False),
-            nn.BatchNorm2d(64),
-            nn.SiLU(inplace=True),
+            nn.BatchNorm2d(64), nn.SiLU(inplace=True),
             nn.Conv2d(64, 128, 3, stride=2, padding=1, bias=False),
-            nn.BatchNorm2d(128),
-            nn.SiLU(inplace=True),
+            nn.BatchNorm2d(128), nn.SiLU(inplace=True),
             nn.Conv2d(128, 256, 3, stride=2, padding=1, bias=False),
-            nn.BatchNorm2d(256),
-            nn.SiLU(inplace=True),
+            nn.BatchNorm2d(256), nn.SiLU(inplace=True),
             nn.AdaptiveAvgPool2d(1),
         )
         self.dropout = nn.Dropout(config.MORPH_DROPOUT)
@@ -78,14 +77,11 @@ class AffineCoupling(nn.Module):
         super().__init__()
         self.split = dim // 2
         self.upper = dim - self.split
-        in_dim = self.split + cond_dim
         self.net = nn.Sequential(
-            nn.Linear(in_dim, hidden),
-            nn.LayerNorm(hidden),
-            nn.SiLU(),
+            nn.Linear(self.split + cond_dim, hidden),
+            nn.LayerNorm(hidden), nn.SiLU(),
             nn.Dropout(dropout),
-            nn.Linear(hidden, hidden // 2),
-            nn.SiLU(),
+            nn.Linear(hidden, hidden // 2), nn.SiLU(),
             nn.Linear(hidden // 2, 2 * self.upper),
         )
         nn.init.zeros_(self.net[-1].weight)
@@ -97,12 +93,12 @@ class AffineCoupling(nn.Module):
         return torch.tanh(s), t
 
     def forward(self, x, cond):
-        x1, x2 = x[:, : self.split], x[:, self.split :]
+        x1, x2 = x[:, :self.split], x[:, self.split:]
         s, t = self._st(x1, cond)
         return torch.cat([x1, x2 * torch.exp(s) + t], dim=1), s.sum(1)
 
     def inverse(self, y, cond):
-        y1, y2 = y[:, : self.split], y[:, self.split :]
+        y1, y2 = y[:, :self.split], y[:, self.split:]
         s, t = self._st(y1, cond)
         return torch.cat([y1, (y2 - t) * torch.exp(-s)], dim=1)
 
@@ -117,17 +113,10 @@ class ConditionalFlow(nn.Module):
         self.cond_net = nn.Sequential(
             nn.Linear(config.LABEL_EMBED_DIM, config.LABEL_EMBED_DIM), nn.SiLU()
         )
-        self.couplings = nn.ModuleList(
-            [
-                AffineCoupling(
-                    dim,
-                    config.LABEL_EMBED_DIM,
-                    config.FLOW_HIDDEN,
-                    config.FLOW_DROPOUT,
-                )
-                for _ in range(config.FLOW_LAYERS)
-            ]
-        )
+        self.couplings = nn.ModuleList([
+            AffineCoupling(dim, config.LABEL_EMBED_DIM, config.FLOW_HIDDEN, config.FLOW_DROPOUT)
+            for _ in range(config.FLOW_LAYERS)
+        ])
         self.register_buffer(
             "log_prior", torch.full((config.NUM_CANCER,), -math.log(config.NUM_CANCER))
         )
@@ -156,20 +145,18 @@ class ConditionalFlow(nn.Module):
 
     def log_prob(self, x, y):
         z, logdet = self.forward(x, y)
-        base = -0.5 * (z**2).sum(1) - 0.5 * self.dim * math.log(2 * math.pi)
+        base = -0.5 * (z ** 2).sum(1) - 0.5 * self.dim * math.log(2 * math.pi)
         return base + logdet
 
     def classify(self, x):
-        return torch.stack(
-            [
-                self.log_prob(
-                    x, torch.full((x.size(0),), c, dtype=torch.long, device=x.device)
-                )
-                + self.log_prior[c]
-                for c in range(self.num_classes)
-            ],
-            dim=1,
-        )
+        # Score all C class hypotheses in one batched pass.  The coupling layers
+        # are per-sample (LayerNorm, Linear, flip) so tiling x across C labels and
+        # reshaping back is identical arithmetic to the old class-by-class loop.
+        b, c = x.size(0), self.num_classes
+        x_rep = x.repeat(c, 1)
+        y_rep = torch.arange(c, device=x.device).repeat_interleave(b)
+        logp = self.log_prob(x_rep, y_rep).view(c, b).t()
+        return logp + self.log_prior
 
     @torch.no_grad()
     def sample(self, y, n=None):
@@ -188,15 +175,24 @@ class DiagnosticModel(nn.Module):
         self.use_cnn = variant in ("full", "yolo_cnn", "cnn_cinn")
         self.use_flow = variant in ("full", "cnn_cinn", "yolo_cinn")
 
-        morph_dim = config.MORPH_DIM if self.use_morph else 0
-        cnn_dim = config.CNN_FEATURE_DIM if self.use_cnn else 0
         if self.use_morph:
             self.morph = MorphBranch(config)
         if self.use_cnn:
             self.cnn = CnnBackbone(config)
 
-        self.fusion = FusionStack(
-            morph_dim, cnn_dim, config.TRUNK_DIM, config.NUM_CANCER, config
+        morph_dim = config.MORPH_DIM if self.use_morph else 0
+        cnn_dim = config.CNN_FEATURE_DIM if self.use_cnn else 0
+        self.fusion = FusionStack(morph_dim, cnn_dim, config.TRUNK_DIM, config.NUM_CANCER, config)
+        self.condition_proj = nn.Sequential(nn.Linear(MORPHOLOGY_PRIOR_DIM, config.TRUNK_DIM), nn.SiLU())
+
+        if self.use_morph:
+            self.morph_heads = BranchClassicalHeads(config.MORPH_DIM, config.NUM_CANCER)
+        if self.use_cnn:
+            self.cnn_heads = BranchClassicalHeads(config.CNN_FEATURE_DIM, config.NUM_CANCER)
+        self.trunk_heads = BranchClassicalHeads(config.TRUNK_DIM, config.NUM_CANCER)
+
+        self.patient_pool = PatientAggregator(
+            config.TRUNK_DIM, mode=getattr(config, "MIL_POOL_MODE", "attention")
         )
         self.severity_head = self._mlp(config.TRUNK_DIM, config.NUM_SEVERITY, config)
         self.prognosis_head = self._mlp(config.TRUNK_DIM, config.NUM_PROGNOSIS, config)
@@ -207,18 +203,29 @@ class DiagnosticModel(nn.Module):
     def _mlp(in_dim, n_cls, config):
         layers, d = [], in_dim
         for h in config.HEAD_HIDDEN:
-            layers += [
-                nn.Linear(d, h),
-                nn.BatchNorm1d(h),
-                nn.SiLU(),
-                nn.Dropout(config.HEAD_DROPOUT),
-            ]
+            layers += [nn.Linear(d, h), nn.BatchNorm1d(h), nn.SiLU(), nn.Dropout(config.HEAD_DROPOUT)]
             d = h
         layers.append(nn.Linear(d, n_cls))
         return nn.Sequential(*layers)
 
-    def forward(self, images, cancer_labels=None) -> Dict:
+    def forward(
+        self,
+        images,
+        cancer_labels=None,
+        ablation_mode=None,
+        condition=None,
+        return_embeddings=False,
+        compute_branch_heads=None,
+    ) -> Dict:
         out: Dict[str, torch.Tensor] = {}
+        ablation_mode = (ablation_mode or "full").lower().strip()
+        valid_ablation_modes = {
+            "full", "full_pipeline", "yolo_cnn_no_cinn",
+            "cnn_cinn_no_yolo", "yolo_cinn_no_cnn", "cnn_only", "yolo_only",
+        }
+        if ablation_mode not in valid_ablation_modes:
+            raise ValueError(f"unknown ablation_mode='{ablation_mode}'. Expected one of {sorted(valid_ablation_modes)}")
+
         morph_feat = cnn_feat = None
         if self.use_morph:
             mo = self.morph(images)
@@ -233,36 +240,85 @@ class DiagnosticModel(nn.Module):
             cnn_feat, cnn_cancer = self.cnn(images)
             out["cnn_cancer"] = cnn_cancer
 
+        if ablation_mode in ("cnn_cinn_no_yolo", "cnn_only") and morph_feat is not None:
+            morph_feat = torch.zeros_like(morph_feat)
+        if ablation_mode in ("yolo_cinn_no_cnn", "yolo_only") and cnn_feat is not None:
+            cnn_feat = torch.zeros_like(cnn_feat)
+
         trunk, fusion_out = self.fusion(morph_feat, cnn_feat)
+        if condition is not None:
+            trunk = trunk + self.condition_proj(condition)
         out["trunk"] = trunk
         out["fusion_ensemble"] = fusion_out["ensemble_logits"]
+
+        # Branch classical heads are not wired into the loss; skip them unless explicitly
+        # requested to avoid unnecessary FLOPs on every training step.
+        if compute_branch_heads is None:
+            compute_branch_heads = getattr(self.config, "COMPUTE_BRANCH_HEADS", False)
+        if compute_branch_heads:
+            if self.use_morph and morph_feat is not None:
+                mh = self.morph_heads(morph_feat)
+                out["morph_logistic"] = mh["logistic"]
+                out["morph_soft_tree"] = mh["soft_tree"]
+            if self.use_cnn and cnn_feat is not None:
+                ch = self.cnn_heads(cnn_feat)
+                out["cnn_logistic"] = ch["logistic"]
+                out["cnn_soft_tree"] = ch["soft_tree"]
+            th = self.trunk_heads(trunk)
+            out["trunk_logistic"] = th["logistic"]
+            out["trunk_soft_tree"] = th["soft_tree"]
+
+        if return_embeddings:
+            out["branch_embeddings"] = {"morph": morph_feat, "cnn": cnn_feat, "trunk": trunk}
 
         disc = self.fusion.logistic(trunk)
         out["disc_cancer_logits"] = disc
         out["cancer_logits"] = disc
         if self.config.FUSION_BLEND > 0:
             out["cancer_logits"] = (
-                1 - self.config.FUSION_BLEND
-            ) * disc + self.config.FUSION_BLEND * fusion_out["ensemble_logits"]
+                (1 - self.config.FUSION_BLEND) * disc
+                + self.config.FUSION_BLEND * fusion_out["ensemble_logits"]
+            )
 
         out["severity_logits"] = self.severity_head(trunk)
         out["prognosis_logits"] = self.prognosis_head(trunk)
 
-        if self.use_flow:
-            flow_logits = self.flow.classify(trunk)
-            out["flow_cancer_logits"] = flow_logits
+        flow_enabled = self.use_flow and ablation_mode not in {"yolo_cnn_no_cinn", "cnn_only", "yolo_only"}
+        if flow_enabled:
             if cancer_labels is not None:
                 out["flow_log_prob"] = self.flow.log_prob(trunk, cancer_labels)
+            flow_logits = None
+            if self.config.COMPUTE_FLOW_CLASSIFIER or self.config.FLOW_BLEND > 0:
+                flow_logits = self.flow.classify(trunk)
+                out["flow_cancer_logits"] = flow_logits
             if self.config.FLOW_BLEND > 0:
                 b = self.config.FLOW_BLEND
-                out["cancer_logits"] = (1 - b) * F.log_softmax(
-                    out["cancer_logits"], 1
-                ) + b * F.log_softmax(flow_logits, 1)
+                out["cancer_logits"] = (
+                    (1 - b) * F.log_softmax(out["cancer_logits"], 1)
+                    + b * F.log_softmax(flow_logits, 1)
+                )
 
         out["cancer_probs"] = F.softmax(out["cancer_logits"], dim=1)
         out["severity_probs"] = F.softmax(out["severity_logits"], dim=1)
         out["prognosis_probs"] = F.softmax(out["prognosis_logits"], dim=1)
         return out
+
+    def forward_patient(self, images, bag_ids, condition=None, ablation_mode=None) -> Dict:
+        """Patient-level forward: pool trunk embeddings per bag then classify."""
+        inst = self.forward(images, ablation_mode=ablation_mode, return_embeddings=True)
+        patient_trunk, patient_ids, attention = self.patient_pool(
+            inst["branch_embeddings"]["trunk"], bag_ids
+        )
+        if condition is not None:
+            patient_trunk = patient_trunk + self.condition_proj(condition)
+        logits = self.fusion.logistic(patient_trunk)
+        return {
+            "cancer_logits": logits,
+            "cancer_probs": F.softmax(logits, dim=1),
+            "patient_trunk": patient_trunk,
+            "patient_ids": patient_ids,
+            "attention": attention,
+        }
 
     def count_parameters(self):
         total = sum(p.numel() for p in self.parameters())

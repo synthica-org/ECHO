@@ -5,6 +5,7 @@ import gc
 import time
 
 import numpy as np
+import pandas as pd
 import torch
 import torch.nn as nn
 import matplotlib
@@ -60,7 +61,12 @@ class Benchmark:
             "gflops": _flops_g_safe(forward_fn, sample),
         }
 
-    def run_all(self, test_loader, baseline_names=("efficientnet_b0", "resnet50")):
+    def run_all(
+        self,
+        test_loader,
+        baseline_names=("efficientnet_b0", "resnet50"),
+        diagnostic_variants=("full",),
+    ):
         cfg = self.config
         cfg.create_dirs()
         batches = self._stage(test_loader)
@@ -80,13 +86,16 @@ class Benchmark:
             del model
             gc.collect()
 
-        full = DiagnosticModel(cfg, variant="full").to(cfg.DEVICE).eval()
-        stats = self._time_model(lambda x: full(x)["cancer_logits"], batches, sample)
-        stats["name"] = "full"
-        stats["params"] = sum(p.numel() for p in full.parameters())
-        results.append(stats)
-        del full
-        gc.collect()
+        for variant in diagnostic_variants:
+            model = DiagnosticModel(cfg, variant=variant).to(cfg.DEVICE).eval()
+            stats = self._time_model(
+                lambda x, m=model: m(x)["cancer_logits"], batches, sample
+            )
+            stats["name"] = variant
+            stats["params"] = sum(p.numel() for p in model.parameters())
+            results.append(stats)
+            del model
+            gc.collect()
 
         print(
             f"\n{'Model':<34}{'Params(M)':>11}{'GFLOPs':>9}{'Lat ms/img':>14}{'Samples/s':>14}"
@@ -100,6 +109,9 @@ class Benchmark:
                 f"{r['throughput_mean']:>10.1f}"
             )
         self._plot(results)
+        path = os.path.join(cfg.BENCHMARK_DIR, "throughput_metrics.csv")
+        pd.DataFrame(results).to_csv(path, index=False)
+        print(f"wrote {path}")
         return results
 
     def _plot(self, results):

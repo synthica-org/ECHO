@@ -1,6 +1,6 @@
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Dict
 
 import numpy as np
@@ -26,6 +26,7 @@ class DataBundle:
     eval_loader: DataLoader
     class_weights: np.ndarray
     splits: Dict[str, pd.DataFrame]
+    loaders: Dict[str, DataLoader] = field(default_factory=dict)
 
 
 LOG_KEYS = (

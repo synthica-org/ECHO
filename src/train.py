@@ -1,5 +1,7 @@
 import os
 import time
+import json
+from contextlib import nullcontext
 from collections import Counter, defaultdict
 
 import numpy as np
@@ -11,6 +13,7 @@ from tqdm import tqdm
 from sklearn.metrics import (
     accuracy_score,
     f1_score,
+    recall_score,
     balanced_accuracy_score,
     confusion_matrix,
     classification_report,
@@ -23,21 +26,42 @@ import seaborn as sns
 
 from .config import Config
 from .losses import FocalLoss
+from .embedded_ml import EmbeddedClassicalEnsemble, collect_branch_embeddings
 from . import calibration
 from . import stats
 
 
 class Trainer:
     def __init__(self, model, config: Config, cancer_class_weights=None):
-        self.model = model.to(config.DEVICE)
         self.config = config
         self.device = config.DEVICE
+        self.device_type = str(self.device).split(":", 1)[0]
+        self.use_amp = bool(config.USE_AMP and self.device_type == "cuda")
+        self.channels_last = bool(
+            config.USE_CHANNELS_LAST and self.device_type == "cuda"
+        )
+
+        self.base_model = model.to(config.DEVICE)
+        self.model = self.base_model
+        if self.channels_last:
+            self.base_model = self.base_model.to(memory_format=torch.channels_last)
+            self.model = self.base_model
+        if config.USE_TORCH_COMPILE and hasattr(torch, "compile"):
+            try:
+                self.model = torch.compile(self.base_model)
+                print("torch.compile enabled")
+            except Exception as exc:
+                print(f"warning: torch.compile disabled ({exc})")
 
         self.optimizer = torch.optim.AdamW(
-            model.parameters(),
+            self.base_model.parameters(),
             lr=config.LEARNING_RATE,
             weight_decay=config.WEIGHT_DECAY,
         )
+        try:
+            self.scaler = torch.amp.GradScaler("cuda", enabled=self.use_amp)
+        except TypeError:
+            self.scaler = torch.cuda.amp.GradScaler(enabled=self.use_amp)
         g = config.FOCAL_GAMMA
         s = config.LABEL_SMOOTHING
         self.cancer_loss = FocalLoss(
@@ -55,31 +79,117 @@ class Trainer:
         self.history = defaultdict(list)
         self.best_val_score = -float("inf")
         self.patience_counter = 0
+        self.overfit_counter = 0
+
+    def _autocast(self):
+        if not self.use_amp:
+            return nullcontext()
+        return torch.autocast(device_type="cuda", dtype=torch.float16)
+
+    def _to_device(self, tensor):
+        return tensor.to(
+            self.device,
+            non_blocking=bool(self.config.NON_BLOCKING_DEVICE_TRANSFER),
+        )
+
+    def _prepare_images(self, images):
+        images = self._to_device(images)
+        if self.channels_last:
+            images = images.contiguous(memory_format=torch.channels_last)
+        return images
 
     def _supervised_loss(self, outputs, targets, include_flow=True):
         cfg = self.config
-        loss = self.cancer_loss(outputs["cancer_logits"], targets["cancer"]) * cfg.CANCER_WEIGHT
-        loss += self.severity_loss(outputs["severity_logits"], targets["severity"]) * cfg.SEVERITY_WEIGHT
-        loss += self.prognosis_loss(outputs["prognosis_logits"], targets["prognosis"]) * cfg.PROGNOSIS_WEIGHT
+        cancer_weight = targets.get("cancer_weight")
+        aux_weight = targets.get("auxiliary_weight")
+        loss = (
+            self.cancer_loss(
+                outputs["cancer_logits"],
+                targets["cancer"],
+                sample_weight=cancer_weight,
+            )
+            * cfg.CANCER_WEIGHT
+        )
+        loss += (
+            self.severity_loss(
+                outputs["severity_logits"],
+                targets["severity"],
+                sample_weight=aux_weight,
+            )
+            * cfg.SEVERITY_WEIGHT
+        )
+        loss += (
+            self.prognosis_loss(
+                outputs["prognosis_logits"],
+                targets["prognosis"],
+                sample_weight=aux_weight,
+            )
+            * cfg.PROGNOSIS_WEIGHT
+        )
         if "cnn_cancer" in outputs:
-            loss += self.cnn_cancer_loss(outputs["cnn_cancer"], targets["cancer"]) * cfg.CNN_CANCER_WEIGHT
+            loss += (
+                self.cnn_cancer_loss(
+                    outputs["cnn_cancer"],
+                    targets["cancer"],
+                    sample_weight=cancer_weight,
+                )
+                * cfg.CNN_CANCER_WEIGHT
+            )
         if "yolo_cell_type" in outputs:
-            loss += self.cell_type_loss(outputs["yolo_cell_type"], targets["cell_type"]) * cfg.CELL_TYPE_WEIGHT
-            loss += self.hema_loss(outputs["yolo_hema"], targets["hema"]) * cfg.HEMA_WEIGHT
-            loss += self.bmp_loss(outputs["yolo_bmp"], targets["bmp"]) * cfg.BMP_WEIGHT
+            loss += (
+                self.cell_type_loss(
+                    outputs["yolo_cell_type"],
+                    targets["cell_type"],
+                    sample_weight=aux_weight,
+                )
+                * cfg.CELL_TYPE_WEIGHT
+            )
+            loss += (
+                self.hema_loss(
+                    outputs["yolo_hema"],
+                    targets["hema"],
+                    sample_weight=aux_weight,
+                )
+                * cfg.HEMA_WEIGHT
+            )
+            loss += (
+                self.bmp_loss(
+                    outputs["yolo_bmp"],
+                    targets["bmp"],
+                    sample_weight=aux_weight,
+                )
+                * cfg.BMP_WEIGHT
+            )
         if "fusion_ensemble" in outputs:
-            loss += self.cancer_loss(outputs["fusion_ensemble"], targets["cancer"]) * cfg.FUSION_LOSS_WEIGHT
+            loss += (
+                self.cancer_loss(
+                    outputs["fusion_ensemble"],
+                    targets["cancer"],
+                    sample_weight=cancer_weight,
+                )
+                * cfg.FUSION_LOSS_WEIGHT
+            )
         if include_flow and "flow_log_prob" in outputs:
-            loss += (-outputs["flow_log_prob"].mean()) * cfg.FLOW_NLL_WEIGHT
+            flow_nll = -outputs["flow_log_prob"]
+            if cancer_weight is not None:
+                flow_nll = flow_nll * cancer_weight
+                flow_nll = flow_nll.sum() / cancer_weight.sum().clamp_min(1.0)
+            else:
+                flow_nll = flow_nll.mean()
+            loss += flow_nll * cfg.FLOW_NLL_WEIGHT
         return loss
 
     def train_epoch(self, loader, scheduler=None, include_flow=True):
         self.model.train()
         total_loss, all_preds, all_labels = 0.0, [], []
-        for batch in tqdm(loader, desc="Train", leave=False):
-            images = batch["image"].to(self.device)
+        steps = 0
+        max_batches = self.config.MAX_TRAIN_BATCHES_PER_EPOCH
+        for batch_idx, batch in enumerate(tqdm(loader, desc="Train", leave=False)):
+            if max_batches is not None and batch_idx >= max_batches:
+                break
+            images = self._prepare_images(batch["image"])
             targets = {
-                k: batch[k].to(self.device)
+                k: self._to_device(batch[k])
                 for k in [
                     "cancer",
                     "hema_stage",
@@ -90,72 +200,130 @@ class Trainer:
                 ]
             }
             targets["hema"] = targets.pop("hema_stage")
+            targets["cancer_weight"] = batch.get(
+                "cancer_sample_weight",
+                torch.ones_like(targets["cancer"], dtype=torch.float32),
+            ).to(self.device, non_blocking=bool(self.config.NON_BLOCKING_DEVICE_TRANSFER))
+            targets["auxiliary_weight"] = batch.get(
+                "auxiliary_sample_weight",
+                torch.ones_like(targets["cancer"], dtype=torch.float32),
+            ).to(self.device, non_blocking=bool(self.config.NON_BLOCKING_DEVICE_TRANSFER))
 
-            self.optimizer.zero_grad()
-            outputs = self.model(images, cancer_labels=targets["cancer"])
-            loss = self._supervised_loss(outputs, targets, include_flow=include_flow)
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(
-                self.model.parameters(), self.config.GRAD_CLIP_NORM
-            )
-            self.optimizer.step()
+            self.optimizer.zero_grad(set_to_none=True)
+            flow_labels = targets["cancer"] if include_flow else None
+            condition = batch.get("condition")
+            if condition is not None:
+                condition = self._to_device(condition)
+            with self._autocast():
+                outputs = self.model(
+                    images, cancer_labels=flow_labels, condition=condition
+                )
+                loss = self._supervised_loss(outputs, targets, include_flow=include_flow)
+            if self.use_amp:
+                self.scaler.scale(loss).backward()
+                self.scaler.unscale_(self.optimizer)
+                torch.nn.utils.clip_grad_norm_(
+                    self.model.parameters(), self.config.GRAD_CLIP_NORM
+                )
+                self.scaler.step(self.optimizer)
+                self.scaler.update()
+            else:
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(
+                    self.model.parameters(), self.config.GRAD_CLIP_NORM
+                )
+                self.optimizer.step()
             if scheduler is not None:
                 scheduler.step()
 
             total_loss += loss.item()
+            steps += 1
             all_preds.extend(outputs["cancer_logits"].argmax(1).detach().cpu().numpy())
             all_labels.extend(targets["cancer"].cpu().numpy())
 
-        avg_loss = total_loss / max(len(loader), 1)
-        acc = accuracy_score(all_labels, all_preds)
-        f1 = f1_score(all_labels, all_preds, average="weighted", zero_division=0)
+        avg_loss = total_loss / max(steps, 1)
+        acc = accuracy_score(all_labels, all_preds) if all_labels else 0.0
+        f1 = (
+            f1_score(all_labels, all_preds, average="weighted", zero_division=0)
+            if all_labels
+            else 0.0
+        )
         return avg_loss, acc, f1
 
-    @torch.no_grad()
     def evaluate(self, loader, prefix="Val"):
         self.model.eval()
         total_loss = 0.0
         store = defaultdict(list)
-        for batch in tqdm(loader, desc=prefix, leave=False):
-            images = batch["image"].to(self.device)
-            outputs = self.model(images)
-            for out_key, label_key in [
-                ("cancer_logits", "cancer"),
-                ("severity_logits", "severity"),
-                ("prognosis_logits", "prognosis"),
-            ]:
-                store[f"{label_key}_preds"].extend(
-                    outputs[out_key].argmax(1).cpu().numpy()
-                )
-                store[f"{label_key}_labels"].extend(batch[label_key].cpu().numpy())
-            if "yolo_hema" in outputs:
-                store["hema_stage_preds"].extend(
-                    outputs["yolo_hema"].argmax(1).cpu().numpy()
-                )
-                store["hema_stage_labels"].extend(batch["hema_stage"].cpu().numpy())
-                store["bmp_preds"].extend(outputs["yolo_bmp"].argmax(1).cpu().numpy())
-                store["bmp_labels"].extend(batch["bmp"].cpu().numpy())
-            store["cancer_probs"].extend(outputs["cancer_probs"].cpu().numpy())
-            store["cancer_logits"].extend(outputs["cancer_logits"].cpu().numpy())
-            total_loss += self.cancer_loss(
-                outputs["cancer_logits"], batch["cancer"].to(self.device)
-            ).item()
+        steps = 0
+        max_batches = self.config.MAX_VAL_BATCHES_PER_EPOCH
+        with torch.inference_mode():
+            for batch_idx, batch in enumerate(tqdm(loader, desc=prefix, leave=False)):
+                if max_batches is not None and batch_idx >= max_batches:
+                    break
+                images = self._prepare_images(batch["image"])
+                condition = batch.get("condition")
+                if condition is not None:
+                    condition = self._to_device(condition)
+                with self._autocast():
+                    outputs = self.model(images, condition=condition)
+                steps += 1
+                for out_key, label_key in [
+                    ("cancer_logits", "cancer"),
+                    ("severity_logits", "severity"),
+                    ("prognosis_logits", "prognosis"),
+                ]:
+                    store[f"{label_key}_preds"].extend(
+                        outputs[out_key].argmax(1).cpu().numpy()
+                    )
+                    store[f"{label_key}_labels"].extend(batch[label_key].cpu().numpy())
+                if "yolo_hema" in outputs:
+                    store["hema_stage_preds"].extend(
+                        outputs["yolo_hema"].argmax(1).cpu().numpy()
+                    )
+                    store["hema_stage_labels"].extend(batch["hema_stage"].cpu().numpy())
+                    store["bmp_preds"].extend(outputs["yolo_bmp"].argmax(1).cpu().numpy())
+                    store["bmp_labels"].extend(batch["bmp"].cpu().numpy())
+                store["cancer_probs"].extend(outputs["cancer_probs"].cpu().numpy())
+                store["cancer_logits"].extend(outputs["cancer_logits"].cpu().numpy())
+                total_loss += self.cancer_loss(
+                    outputs["cancer_logits"],
+                    self._to_device(batch["cancer"]),
+                    sample_weight=self._to_device(batch["cancer_sample_weight"])
+                    if "cancer_sample_weight" in batch
+                    else None,
+                ).item()
 
-        metrics = {"loss": total_loss / max(len(loader), 1)}
+        metrics = {"loss": total_loss / max(steps, 1)}
         tasks = ["cancer", "severity", "prognosis"]
         if "hema_stage_preds" in store:
             tasks += ["hema_stage", "bmp"]
+        task_num_classes = {
+            "cancer": self.config.NUM_CANCER,
+            "severity": self.config.NUM_SEVERITY,
+            "prognosis": self.config.NUM_PROGNOSIS,
+            "hema_stage": self.config.NUM_HEMA,
+            "bmp": self.config.NUM_BMP,
+        }
         for task in tasks:
             preds = np.array(store[f"{task}_preds"])
             labels = np.array(store[f"{task}_labels"])
+            if labels.size == 0:
+                metrics[f"{task}_acc"] = 0.0
+                metrics[f"{task}_f1"] = 0.0
+                metrics[f"{task}_macro_f1"] = 0.0
+                metrics[f"{task}_balanced_acc"] = 0.0
+                continue
+            label_ids = list(range(task_num_classes[task]))
             metrics[f"{task}_acc"] = accuracy_score(labels, preds)
             metrics[f"{task}_f1"] = f1_score(
-                labels, preds, average="weighted", zero_division=0
+                labels, preds, labels=label_ids, average="weighted", zero_division=0
             )
             metrics[f"{task}_macro_f1"] = f1_score(
-                labels, preds, average="macro", zero_division=0
+                labels, preds, labels=label_ids, average="macro", zero_division=0
             )
-            metrics[f"{task}_balanced_acc"] = balanced_accuracy_score(labels, preds)
+            metrics[f"{task}_balanced_acc"] = recall_score(
+                labels, preds, labels=label_ids, average="macro", zero_division=0
+            )
         if store["cancer_probs"]:
             probs = np.array(store["cancer_probs"])
             labels = np.array(store["cancer_labels"])
@@ -165,15 +333,23 @@ class Trainer:
 
     def train(self, train_loader, val_loader):
         cfg = self.config
-        print(f"training on {self.device} (variant={self.model.variant})")
-        total, trainable = self.model.count_parameters()
+        variant = getattr(self.base_model, "variant", "?")
+        print(
+            f"training on {self.device} (variant={variant}, amp={self.use_amp}, "
+            f"channels_last={self.channels_last})"
+        )
+        total, trainable = self.base_model.count_parameters()
         print(f"params: {total:,} total, {trainable:,} trainable")
+        train_steps = len(train_loader)
+        if cfg.MAX_TRAIN_BATCHES_PER_EPOCH is not None:
+            train_steps = min(train_steps, int(cfg.MAX_TRAIN_BATCHES_PER_EPOCH))
+        train_steps = max(train_steps, 1)
 
         scheduler = OneCycleLR(
             self.optimizer,
             max_lr=cfg.LEARNING_RATE * 10,
             epochs=cfg.NUM_EPOCHS,
-            steps_per_epoch=max(len(train_loader), 1),
+            steps_per_epoch=train_steps,
             pct_start=0.1,
             anneal_strategy="cos",
         )
@@ -196,18 +372,19 @@ class Trainer:
             self.history["val_macro_f1"].append(val_metrics["cancer_macro_f1"])
             self.history["val_balanced_acc"].append(val_metrics["cancer_balanced_acc"])
             self.history["lr"].append(lr)
+            epoch_seconds = time.time() - start
+            self.history["epoch_seconds"].append(epoch_seconds)
             if "ece" in val_metrics:
                 self.history["val_ece"].append(val_metrics["ece"])
             if "mean_entropy" in val_metrics:
                 self.history["val_entropy"].append(val_metrics["mean_entropy"])
-            self.history["overfit_score"].append(
-                calibration.overfitting_score(
-                    train_acc,
-                    val_metrics["cancer_acc"],
-                    train_loss,
-                    val_metrics["loss"],
-                )
+            overfit_score = calibration.overfitting_score(
+                train_acc,
+                val_metrics["cancer_acc"],
+                train_loss,
+                val_metrics["loss"],
             )
+            self.history["overfit_score"].append(overfit_score)
 
             print(
                 f"Ep {epoch+1:3d}/{cfg.NUM_EPOCHS}{'' if include_flow else ' [warmup]'} "
@@ -215,18 +392,20 @@ class Trainer:
                 f"| val loss={val_metrics['loss']:.4f} acc={val_metrics['cancer_acc']:.4f} "
                 f"macroF1={val_metrics['cancer_macro_f1']:.4f} "
                 f"balAcc={val_metrics['cancer_balanced_acc']:.4f} "
-                f"| ECE={val_metrics.get('ece', 0):.4f} | LR={lr:.2e} | {time.time()-start:.1f}s"
+                f"| ECE={val_metrics.get('ece', 0):.4f} | LR={lr:.2e} | {epoch_seconds:.1f}s"
             )
 
             val_score = val_metrics["cancer_macro_f1"]
             track_best = (
-                (epoch >= cfg.NN_WARMUP_EPOCHS) if self.model.use_flow else True
+                (epoch >= cfg.NN_WARMUP_EPOCHS)
+                if getattr(self.base_model, "use_flow", False)
+                else True
             )
-            if track_best and val_score > self.best_val_score:
+            if track_best and val_score > self.best_val_score + cfg.EARLY_STOP_MIN_DELTA:
                 self.best_val_score = val_score
                 self.patience_counter = 0
                 torch.save(
-                    self.model.state_dict(),
+                    self.base_model.state_dict(),
                     os.path.join(cfg.MODEL_DIR, "best_model.pth"),
                 )
                 print(f"  saved best (val f1={val_score:.4f})")
@@ -236,18 +415,198 @@ class Trainer:
                     print(f"early stop epoch {epoch+1}")
                     break
 
+            gap = train_acc - val_metrics["cancer_acc"]
+            if gap > cfg.OVERFIT_GAP_LIMIT and overfit_score > 0.3:
+                self.overfit_counter += 1
+            else:
+                self.overfit_counter = 0
+            if self.overfit_counter >= cfg.OVERFIT_PATIENCE:
+                print(
+                    f"early stop epoch {epoch+1}: overfit guard "
+                    f"(gap={gap:.3f}, score={overfit_score:.3f})"
+                )
+                break
+
+            if len(self.history["epoch_seconds"]) >= 2:
+                baseline = max(self.history["epoch_seconds"][0], 1e-6)
+                ratio = self.history["epoch_seconds"][-1] / baseline
+                if ratio > cfg.SPEED_STABILITY_WARN_RATIO:
+                    print(
+                        f"warning: epoch speed drift ratio={ratio:.2f} "
+                        f"(baseline={baseline:.1f}s, current={epoch_seconds:.1f}s)"
+                    )
+
         best_path = os.path.join(cfg.MODEL_DIR, "best_model.pth")
         if os.path.exists(best_path):
-            self.model.load_state_dict(torch.load(best_path, map_location=self.device))
+            self.base_model.load_state_dict(torch.load(best_path, map_location=self.device))
+        self._save_speed_report(train_steps)
+        self.fit_embedded_ensemble(train_loader)
         return self.best_val_score
+
+    def fit_embedded_ensemble(self, train_loader, max_batches=None):
+        """Fit RF/DT/GBM/LR on branch embeddings after deep training; save alongside checkpoint."""
+        cfg = self.config
+        if max_batches is None:
+            cap = int(getattr(cfg, "EMBEDDED_FIT_MAX_BATCHES", 200))
+            train_cap = cfg.MAX_TRAIN_BATCHES_PER_EPOCH
+            max_batches = min(cap, int(train_cap)) if train_cap else cap
+        try:
+            embeddings, labels = collect_branch_embeddings(
+                self.base_model, train_loader, self.device, max_batches=max_batches
+            )
+            if not embeddings or not len(labels):
+                print("  embedded ensemble: no embeddings collected, skipping")
+                return None
+            ensemble = EmbeddedClassicalEnsemble(
+                cfg.NUM_CANCER,
+                seed=cfg.SEED,
+                use_xgboost=bool(getattr(cfg, "ENABLE_XGBOOST", False)),
+            ).fit(embeddings, labels)
+            self.embedded_ensemble = ensemble
+            if ensemble.is_fitted():
+                path = os.path.join(cfg.MODEL_DIR, "embedded_ensemble.pkl")
+                ensemble.save(path)
+                fitted = {v: list(ensemble.models[v].keys()) for v in ensemble.models}
+                print(f"  fitted embedded classical models on branch embeddings: {fitted}")
+                print(f"  saved embedded ensemble to {path}")
+            return ensemble
+        except Exception as exc:
+            print(f"  embedded ensemble fit skipped ({exc})")
+            return None
+
+    def train_epoch_mil(self, loader, scheduler=None):
+        self.model.train()
+        total_loss, all_preds, all_labels, steps = 0.0, [], [], 0
+        for batch in tqdm(loader, desc="MIL-Train", leave=False):
+            images = self._prepare_images(batch["images"])
+            cancer = self._to_device(batch["cancer"])
+            condition = self._to_device(batch["condition"])
+            self.optimizer.zero_grad(set_to_none=True)
+            with self._autocast():
+                out = self.base_model.forward_patient(
+                    images, batch["bag_ids"], condition=condition
+                )
+                loss = self.cancer_loss(out["cancer_logits"], cancer)
+            if self.use_amp:
+                self.scaler.scale(loss).backward()
+                self.scaler.unscale_(self.optimizer)
+                torch.nn.utils.clip_grad_norm_(
+                    self.model.parameters(), self.config.GRAD_CLIP_NORM
+                )
+                self.scaler.step(self.optimizer)
+                self.scaler.update()
+            else:
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(
+                    self.model.parameters(), self.config.GRAD_CLIP_NORM
+                )
+                self.optimizer.step()
+            if scheduler is not None:
+                scheduler.step()
+            total_loss += loss.item()
+            steps += 1
+            all_preds.extend(out["cancer_logits"].argmax(1).detach().cpu().numpy())
+            all_labels.extend(cancer.cpu().numpy())
+        acc = accuracy_score(all_labels, all_preds) if all_labels else 0.0
+        f1 = (
+            f1_score(all_labels, all_preds, average="macro", zero_division=0)
+            if all_labels
+            else 0.0
+        )
+        return total_loss / max(steps, 1), acc, f1
+
+    def evaluate_mil(self, loader, prefix="MIL-Val"):
+        self.model.eval()
+        preds, labels = [], []
+        with torch.inference_mode():
+            for batch in tqdm(loader, desc=prefix, leave=False):
+                images = self._prepare_images(batch["images"])
+                condition = self._to_device(batch["condition"])
+                with self._autocast():
+                    out = self.base_model.forward_patient(
+                        images, batch["bag_ids"], condition=condition
+                    )
+                preds.extend(out["cancer_logits"].argmax(1).cpu().numpy())
+                labels.extend(batch["cancer"].cpu().numpy())
+        return {
+            "patient_acc": accuracy_score(labels, preds) if labels else 0.0,
+            "patient_macro_f1": (
+                f1_score(labels, preds, average="macro", zero_division=0)
+                if labels
+                else 0.0
+            ),
+            "patient_balanced_acc": (
+                balanced_accuracy_score(labels, preds) if labels else 0.0
+            ),
+            "n_patients": len(labels),
+        }
+
+    def train_mil(self, train_loader, val_loader):
+        """Patient-level MIL training loop."""
+        cfg = self.config
+        pool = getattr(cfg, "MIL_POOL_MODE", "attention")
+        print(f"patient-level MIL training on {self.device} (pool={pool})")
+        best = -float("inf")
+        self.patience_counter = 0
+        for epoch in range(cfg.NUM_EPOCHS):
+            train_loss, train_acc, _ = self.train_epoch_mil(train_loader)
+            val = self.evaluate_mil(val_loader)
+            print(
+                f"MIL Ep {epoch+1}/{cfg.NUM_EPOCHS} | train loss={train_loss:.4f} "
+                f"acc={train_acc:.4f} | val patientAcc={val['patient_acc']:.4f} "
+                f"macroF1={val['patient_macro_f1']:.4f} (n={val['n_patients']})"
+            )
+            score = val["patient_macro_f1"]
+            if score > best + cfg.EARLY_STOP_MIN_DELTA:
+                best = score
+                self.patience_counter = 0
+                torch.save(
+                    self.base_model.state_dict(),
+                    os.path.join(cfg.MODEL_DIR, "best_model_mil.pth"),
+                )
+            else:
+                self.patience_counter += 1
+                if self.patience_counter >= cfg.EARLY_STOP_PATIENCE:
+                    print(f"MIL early stop epoch {epoch+1}")
+                    break
+        return best
+
+    def save_training_diagnostics(self):
+        if self.history.get("train_loss"):
+            self._plot_convergence()
+        if self.history.get("overfit_score"):
+            self._plot_overfitting()
+
+    def _save_speed_report(self, train_steps: int):
+        cfg = self.config
+        seconds = [float(x) for x in self.history.get("epoch_seconds", [])]
+        if not seconds:
+            return
+        payload = {
+            "device": str(self.device),
+            "amp": self.use_amp,
+            "channels_last": self.channels_last,
+            "train_steps_per_epoch": int(train_steps),
+            "max_train_batches_per_epoch": cfg.MAX_TRAIN_BATCHES_PER_EPOCH,
+            "max_val_batches_per_epoch": cfg.MAX_VAL_BATCHES_PER_EPOCH,
+            "epoch_seconds": seconds,
+            "mean_epoch_seconds": float(np.mean(seconds)),
+            "median_epoch_seconds": float(np.median(seconds)),
+            "speed_drift_ratio_last_vs_first": float(seconds[-1] / max(seconds[0], 1e-6)),
+        }
+        os.makedirs(cfg.METRICS_DIR, exist_ok=True)
+        path = os.path.join(cfg.METRICS_DIR, "training_speed.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2)
+        print(f"wrote speed report to {path}")
 
     def finalize(self, val_loader, test_loader):
         cfg = self.config
         print("\ntest eval")
         best_path = os.path.join(cfg.MODEL_DIR, "best_model.pth")
         if not os.path.exists(best_path):
-            torch.save(self.model.state_dict(), best_path)
-        self.model.load_state_dict(torch.load(best_path, map_location=self.device))
+            torch.save(self.base_model.state_dict(), best_path)
+        self.base_model.load_state_dict(torch.load(best_path, map_location=self.device))
 
         val_metrics, val_store = self.evaluate(val_loader, "Val-final")
         metrics, store = self.evaluate(test_loader, "Test")
@@ -256,7 +615,12 @@ class Trainer:
         y_pred = np.array(store["cancer_preds"])
 
         ci = stats.metrics_with_ci(
-            y_true, y_pred, cfg.BOOTSTRAP_RESAMPLES, cfg.CI_ALPHA, cfg.SEED
+            y_true,
+            y_pred,
+            cfg.BOOTSTRAP_RESAMPLES,
+            cfg.CI_ALPHA,
+            cfg.SEED,
+            labels=list(range(cfg.NUM_CANCER)),
         )
         print("\ntest metrics (95% bootstrap CI):")
         print(f"  accuracy {stats.format_ci(ci['accuracy'])}")
