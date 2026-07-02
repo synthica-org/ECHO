@@ -102,6 +102,9 @@ class Trainer:
         cfg = self.config
         cancer_weight = targets.get("cancer_weight")
         aux_weight = targets.get("auxiliary_weight")
+        # Track the classification/supervised component separately from the flow NLL
+        # so convergence curves are interpretable (the two are on different scales).
+        flow_term_value = 0.0
         loss = (
             self.cancer_loss(
                 outputs["cancer_logits"],
@@ -169,19 +172,32 @@ class Trainer:
                 )
                 * cfg.FUSION_LOSS_WEIGHT
             )
+        cls_loss_value = float(loss.detach().item())
         if include_flow and "flow_log_prob" in outputs:
-            flow_nll = -outputs["flow_log_prob"]
+            # Clamp the per-sample NLL before reducing: the flow log-density is
+            # unbounded (coupling log-det), so an unclamped term can swamp the
+            # classification loss and push the total negative -- the optimiser then
+            # trains the flow's volume term instead of the diagnosis.
+            clamp = float(getattr(cfg, "FLOW_NLL_CLAMP", 50.0))
+            flow_nll = torch.clamp(-outputs["flow_log_prob"], min=-clamp, max=clamp)
             if cancer_weight is not None:
                 flow_nll = flow_nll * cancer_weight
                 flow_nll = flow_nll.sum() / cancer_weight.sum().clamp_min(1.0)
             else:
                 flow_nll = flow_nll.mean()
-            loss += flow_nll * cfg.FLOW_NLL_WEIGHT
+            flow_term = flow_nll * cfg.FLOW_NLL_WEIGHT
+            loss = loss + flow_term
+            flow_term_value = float(flow_term.detach().item())
+        self._last_loss_components = {
+            "classification": cls_loss_value,
+            "flow_nll": flow_term_value,
+        }
         return loss
 
     def train_epoch(self, loader, scheduler=None, include_flow=True):
         self.model.train()
         total_loss, all_preds, all_labels = 0.0, [], []
+        cls_loss_sum, flow_loss_sum = 0.0, 0.0
         steps = 0
         max_batches = self.config.MAX_TRAIN_BATCHES_PER_EPOCH
         for batch_idx, batch in enumerate(tqdm(loader, desc="Train", leave=False)):
@@ -237,11 +253,18 @@ class Trainer:
                 scheduler.step()
 
             total_loss += loss.item()
+            components = getattr(self, "_last_loss_components", None)
+            if components is not None:
+                cls_loss_sum += components["classification"]
+                flow_loss_sum += components["flow_nll"]
             steps += 1
             all_preds.extend(outputs["cancer_logits"].argmax(1).detach().cpu().numpy())
             all_labels.extend(targets["cancer"].cpu().numpy())
 
-        avg_loss = total_loss / max(steps, 1)
+        denom = max(steps, 1)
+        avg_loss = total_loss / denom
+        self._last_epoch_cls_loss = cls_loss_sum / denom
+        self._last_epoch_flow_loss = flow_loss_sum / denom
         acc = accuracy_score(all_labels, all_preds) if all_labels else 0.0
         f1 = (
             f1_score(all_labels, all_preds, average="weighted", zero_division=0)
@@ -364,6 +387,12 @@ class Trainer:
 
             lr = self.optimizer.param_groups[0]["lr"]
             self.history["train_loss"].append(train_loss)
+            self.history["train_cls_loss"].append(
+                getattr(self, "_last_epoch_cls_loss", train_loss)
+            )
+            self.history["train_flow_loss"].append(
+                getattr(self, "_last_epoch_flow_loss", 0.0)
+            )
             self.history["train_acc"].append(train_acc)
             self.history["train_f1"].append(train_f1)
             self.history["val_loss"].append(val_metrics["loss"])
@@ -388,7 +417,10 @@ class Trainer:
 
             print(
                 f"Ep {epoch+1:3d}/{cfg.NUM_EPOCHS}{'' if include_flow else ' [warmup]'} "
-                f"| train loss={train_loss:.4f} acc={train_acc:.4f} "
+                f"| train loss={train_loss:.4f} "
+                f"(cls={getattr(self, '_last_epoch_cls_loss', train_loss):.4f}, "
+                f"flow={getattr(self, '_last_epoch_flow_loss', 0.0):+.4f}) "
+                f"acc={train_acc:.4f} "
                 f"| val loss={val_metrics['loss']:.4f} acc={val_metrics['cancer_acc']:.4f} "
                 f"macroF1={val_metrics['cancer_macro_f1']:.4f} "
                 f"balAcc={val_metrics['cancer_balanced_acc']:.4f} "

@@ -43,10 +43,12 @@ SUPPORTED_DATASET_TYPES = {
     "controlled_hematology_table",
 }
 
+# Parsing runs in the raw 7-class space; scoping to active classes happens later at
+# data.scope_to_active_cancer_classes.
 CANCER_NAME_TO_INDEX = {
-    name.lower(): idx for idx, name in enumerate(Config.CANCER_CLASSES)
+    name.lower(): idx for idx, name in enumerate(Config.RAW_CANCER_CLASSES)
 }
-CANCER_NAME_TO_INDEX.update({str(idx): idx for idx in range(Config.NUM_CANCER)})
+CANCER_NAME_TO_INDEX.update({str(idx): idx for idx in range(Config.NUM_RAW_CANCER)})
 
 CANCER_TO_PROXY_CELL = {
     0: "NGS",
@@ -163,7 +165,7 @@ def _coerce_cancer_label(value) -> Optional[int]:
         return None
     if isinstance(value, (int, np.integer)):
         idx = int(value)
-        return idx if 0 <= idx < Config.NUM_CANCER else None
+        return idx if 0 <= idx < Config.NUM_RAW_CANCER else None
     token = _normalise_token(value)
     if token in CANCER_NAME_TO_INDEX:
         return CANCER_NAME_TO_INDEX[token]
@@ -712,8 +714,8 @@ def write_normalized_exports(
                     str(k): int(v) for k, v in part["cell_type"].value_counts().items()
                 },
                 "cancer_class_counts": {
-                    config.CANCER_CLASSES[i]: int((part["cancer_label"] == i).sum())
-                    for i in range(config.NUM_CANCER)
+                    config.RAW_CANCER_CLASSES[i]: int((part["cancer_label"] == i).sum())
+                    for i in range(config.NUM_RAW_CANCER)
                 },
                 "patient_id_coverage": float(part["has_patient_id"].mean()),
             }

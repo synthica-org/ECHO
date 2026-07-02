@@ -649,6 +649,37 @@ def _plot_reliability_before_after(
     return path
 
 
+def _prior_matched_fit_set(logits, labels, seed: int):
+    """Build a class-balanced subsample of (logits, labels) for temperature fitting.
+
+    Returns (fit_logits, fit_labels, description). Temperature scaling assumes the
+    calibration set shares the evaluation set's class prior; the balanced test is
+    (near) uniform, so we downsample the val set to an equal number of examples per
+    present class. If any class is empty the rebalance is impossible and we fall back
+    to the raw val set, recording that in the description for the paper.
+    """
+    logits = np.asarray(logits)
+    labels = np.asarray(labels).astype(int)
+    if labels.size == 0:
+        return logits, labels, "raw_val (empty val set)"
+    classes, counts = np.unique(labels, return_counts=True)
+    per_class = int(counts.min())
+    if len(classes) < 2 or per_class < 1:
+        return logits, labels, "raw_val (insufficient class coverage to rebalance)"
+    rng = np.random.default_rng(seed)
+    keep = []
+    for cls in classes:
+        idx = np.where(labels == cls)[0]
+        keep.append(rng.choice(idx, size=per_class, replace=False))
+    keep = np.concatenate(keep)
+    rng.shuffle(keep)
+    desc = (
+        f"class_balanced_val ({per_class}/class across {len(classes)} classes, "
+        f"n={len(keep)}) matched to the balanced-test prior"
+    )
+    return logits[keep], labels[keep], desc
+
+
 def run_c4_temperature_scaling(
     config: Config,
     val_loader,
@@ -680,11 +711,20 @@ def run_c4_temperature_scaling(
         max_batches=max_batches,
         throughput_passes=1,
     )
+    # Protocol fix: the temperature must be fit on a distribution that matches the
+    # evaluation split's prior. The natural val split is heavily Healthy-dominated
+    # while the balanced test is (near) uniform, so fitting T on raw val and applying
+    # it to the balanced test can *worsen* ECE. Fit T on a class-balanced val
+    # subsample matching the test prior; fall back to raw val only if rebalancing is
+    # not possible (e.g. a class missing from val).
+    fit_logits, fit_labels, calibration_fit = _prior_matched_fit_set(
+        val["logits"], val["labels"], config.SEED
+    )
     cal = calibration.calibration_report(
         test["logits"],
         test["labels"],
-        val["logits"],
-        val["labels"],
+        fit_logits,
+        fit_labels,
         n_bins=n_bins,
     )
     before = cal["probs_before"]
@@ -741,6 +781,7 @@ def run_c4_temperature_scaling(
         "checkpoint": load_report,
         "max_batches": max_batches,
         "n_bins": int(n_bins),
+        "calibration_fit_set": calibration_fit,
         "outputs": {
             "summary": summary_path,
             "probabilities": probs_path,

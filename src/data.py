@@ -108,7 +108,7 @@ class DatasetLoader:
                 cancer_label, _ = self.mapper.CELL_TO_CANCER.get(cell_type, (0, 0.5))
                 print(
                     f"  {cell_type} ({Config.MATEK_FULL_NAMES.get(cell_type, '?'):30s}): "
-                    f"{len(images):5d} imgs | cancer={Config.CANCER_CLASSES[cancer_label]:8s}"
+                    f"{len(images):5d} imgs | cancer={Config.RAW_CANCER_CLASSES[cancer_label]:8s}"
                 )
 
         if skipped:
@@ -238,15 +238,15 @@ class DatasetLoader:
         df = df.sample(frac=1, random_state=self.config.SEED).reset_index(drop=True)
 
         print(f"\nCombined dataset: {len(df):,} images")
-        print("Cancer distribution (WEAK, cell-type-derived labels):")
-        for i, name in enumerate(Config.CANCER_CLASSES):
+        print("Cancer distribution (WEAK, cell-type-derived labels; raw 7-class space):")
+        for i, name in enumerate(Config.RAW_CANCER_CLASSES):
             count = int((df["cancer_label"] == i).sum())
             if count:
                 print(f"  {name:12s}: {count:6,}  ({count / len(df) * 100:.1f}%)")
         present = sorted(df["cancer_label"].unique().tolist())
         missing = [
-            Config.CANCER_CLASSES[i]
-            for i in range(Config.NUM_CANCER)
+            Config.RAW_CANCER_CLASSES[i]
+            for i in range(Config.NUM_RAW_CANCER)
             if i not in present
         ]
         if missing:
@@ -254,6 +254,42 @@ class DatasetLoader:
         print(f"Cell types present : {df['cell_type'].nunique()}")
         print(f"Sources            : {dict(Counter(df['source']))}")
         return df
+
+
+def scope_to_active_cancer_classes(df: pd.DataFrame, config: Config) -> pd.DataFrame:
+    """Scope the canonical dataframe down to the active clinical classes.
+
+    Label generation upstream runs in the full RAW_CANCER_CLASSES (7-class) index
+    space. This is the single choke point that (1) drops rows whose cancer_label is
+    not in config.ACTIVE_CANCER_RAW_INDICES (e.g. AML/CML/MPN, which lack
+    diagnosis-sourced ground truth) and (2) reindexes the kept classes to a
+    contiguous 0..NUM_CANCER-1 space matching config.CANCER_CLASSES. Everything
+    downstream (heads, loss, splits, balanced eval, metrics) reads the active space.
+    """
+    if "cancer_label" not in df.columns or not len(df):
+        return df
+    keep = [int(i) for i in config.ACTIVE_CANCER_RAW_INDICES]
+    raw_to_active = {raw: new for new, raw in enumerate(keep)}
+    before = len(df)
+    df = df[df["cancer_label"].astype(int).isin(keep)].copy()
+    df["cancer_label"] = df["cancer_label"].astype(int).map(raw_to_active).astype(int)
+    dropped = before - len(df)
+    dropped_names = [
+        config.RAW_CANCER_CLASSES[i]
+        for i in range(config.NUM_RAW_CANCER)
+        if i not in keep
+    ]
+    kept_counts = {
+        config.CANCER_CLASSES[int(k)]: int(v)
+        for k, v in df["cancer_label"].value_counts().sort_index().to_dict().items()
+    }
+    print(
+        f"\nScoped to {config.NUM_CANCER} active cancer classes "
+        f"{config.CANCER_CLASSES}: kept {len(df):,}/{before:,} rows "
+        f"(dropped {dropped:,} from {dropped_names})."
+    )
+    print(f"  active cancer-class row counts: {kept_counts}")
+    return df.reset_index(drop=True)
 
 
 def split_by_patient(

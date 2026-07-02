@@ -143,19 +143,23 @@ class ConditionalFlow(nn.Module):
             x = self.couplings[i].inverse(x, c)
         return x
 
-    def log_prob(self, x, y):
+    def log_prob(self, x, y, detach_logdet: bool = False):
         z, logdet = self.forward(x, y)
+        if detach_logdet:
+            # Used on the discriminative/classifier path so the classification loss
+            # cannot minimise itself by inflating the flow's (unbounded) volume term.
+            logdet = logdet.detach()
         base = -0.5 * (z ** 2).sum(1) - 0.5 * self.dim * math.log(2 * math.pi)
         return base + logdet
 
-    def classify(self, x):
+    def classify(self, x, detach_logdet: bool = True):
         # Score all C class hypotheses in one batched pass.  The coupling layers
         # are per-sample (LayerNorm, Linear, flip) so tiling x across C labels and
         # reshaping back is identical arithmetic to the old class-by-class loop.
         b, c = x.size(0), self.num_classes
         x_rep = x.repeat(c, 1)
         y_rep = torch.arange(c, device=x.device).repeat_interleave(b)
-        logp = self.log_prob(x_rep, y_rep).view(c, b).t()
+        logp = self.log_prob(x_rep, y_rep, detach_logdet=detach_logdet).view(c, b).t()
         return logp + self.log_prior
 
     @torch.no_grad()
@@ -271,14 +275,17 @@ class DiagnosticModel(nn.Module):
         if return_embeddings:
             out["branch_embeddings"] = {"morph": morph_feat, "cnn": cnn_feat, "trunk": trunk}
 
+        # Discriminative cancer logits: trunk head optionally blended with the fusion
+        # ensemble. Both are raw logits, so this stays consistently in logit space.
         disc = self.fusion.logistic(trunk)
         out["disc_cancer_logits"] = disc
-        out["cancer_logits"] = disc
+        cancer_logits = disc
         if self.config.FUSION_BLEND > 0:
-            out["cancer_logits"] = (
+            cancer_logits = (
                 (1 - self.config.FUSION_BLEND) * disc
                 + self.config.FUSION_BLEND * fusion_out["ensemble_logits"]
             )
+        out["cancer_logits"] = cancer_logits
 
         out["severity_logits"] = self.severity_head(trunk)
         out["prognosis_logits"] = self.prognosis_head(trunk)
@@ -291,12 +298,19 @@ class DiagnosticModel(nn.Module):
             if self.config.COMPUTE_FLOW_CLASSIFIER or self.config.FLOW_BLEND > 0:
                 flow_logits = self.flow.classify(trunk)
                 out["flow_cancer_logits"] = flow_logits
-            if self.config.FLOW_BLEND > 0:
+            if self.config.FLOW_BLEND > 0 and flow_logits is not None:
+                # Ensemble the discriminative and generative(flow) paths in a single
+                # consistent space: average their softmax probabilities, then map back
+                # to logits via log(). A weighted average of two log-softmax vectors is
+                # not a normalized distribution and, mixed with raw-logit branches, was
+                # the primary source of the training collapse. cancer_logits stays a
+                # valid logit vector for the focal loss and for softmax below.
                 b = self.config.FLOW_BLEND
-                out["cancer_logits"] = (
-                    (1 - b) * F.log_softmax(out["cancer_logits"], 1)
-                    + b * F.log_softmax(flow_logits, 1)
+                blended = (
+                    (1 - b) * F.softmax(cancer_logits, dim=1)
+                    + b * F.softmax(flow_logits, dim=1)
                 )
+                out["cancer_logits"] = torch.log(blended.clamp_min(1e-8))
 
         out["cancer_probs"] = F.softmax(out["cancer_logits"], dim=1)
         out["severity_probs"] = F.softmax(out["severity_logits"], dim=1)

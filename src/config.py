@@ -131,8 +131,27 @@ class Config:
     }
     NUM_CELL_TYPES = 15
 
-    CANCER_CLASSES = ["Healthy", "AML", "CML", "ALL", "CLL", "MDS", "MPN"]
-    NUM_CANCER = 7
+    # Full label-generation space. All label parsing/mapping (folder tokens,
+    # diagnosis strings, cell-type->cancer heuristics, manifest label maps) runs
+    # in these 7 raw indices so the existing hardcoded maps stay correct.
+    RAW_CANCER_CLASSES = ["Healthy", "AML", "CML", "ALL", "CLL", "MDS", "MPN"]
+    NUM_RAW_CANCER = 7
+    # Active clinical classes the model is scoped to: the subset with genuine
+    # diagnosis-sourced ground truth. AML/CML/MPN are dropped (weak/morphology-only
+    # support). Each entry is an index into RAW_CANCER_CLASSES; rows are filtered to
+    # these and reindexed to a contiguous 0..NUM_CANCER-1 space at data load time
+    # (see data.scope_to_active_cancer_classes). Order below defines the new indices:
+    #   Healthy=0, ALL=1, MDS=2, CLL=3
+    ACTIVE_CANCER_RAW_INDICES = [0, 3, 5, 4]
+    # NB: a list *display* (not a comprehension) so it can reference the class-level
+    # RAW_CANCER_CLASSES; comprehensions run in their own scope and cannot.
+    CANCER_CLASSES = [
+        RAW_CANCER_CLASSES[0],  # Healthy
+        RAW_CANCER_CLASSES[3],  # ALL
+        RAW_CANCER_CLASSES[5],  # MDS
+        RAW_CANCER_CLASSES[4],  # CLL
+    ]
+    NUM_CANCER = len(CANCER_CLASSES)
     HEMA_STAGES = [
         "HSC",
         "Blast",
@@ -201,7 +220,11 @@ class Config:
     FLOW_LAYERS = 8
     FLOW_HIDDEN = 256
     FLOW_DROPOUT = 0.3
-    FLOW_NLL_WEIGHT = 0.05 
+    FLOW_NLL_WEIGHT = 0.05
+    # Per-sample clamp on the flow negative-log-likelihood. The log-density term is
+    # unbounded (via the coupling log-det), so without a clamp it can dominate the
+    # classification objective and drive the total loss arbitrarily negative.
+    FLOW_NLL_CLAMP = 50.0
     FLOW_BLEND = 0.25
     COMPUTE_FLOW_CLASSIFIER = True
     FUSION_BLEND = 0.25 
@@ -250,7 +273,11 @@ class Config:
     PRIMARY_EVAL_SPLIT = "balanced_test"
     BALANCED_EVAL_UNIT = "patient"
     BALANCED_EVAL_MAX_IMAGES_PER_PATIENT = 1
-    BALANCED_EVAL_MAX_PATIENTS_PER_CLASS = None
+    # Upper bound on patients/groups drawn per class for the patient-balanced eval.
+    # The effective per-class count is min(this, smallest present class). Scoping to
+    # 4 diagnosis-supported classes raises that floor; this cap keeps larger classes
+    # from dominating while still allowing a materially bigger balanced-test n.
+    BALANCED_EVAL_MAX_PATIENTS_PER_CLASS = 60
     DIRECT_DIAGNOSIS_LABEL_SOURCES = [
         "diagnosis",
         "clinical",
