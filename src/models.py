@@ -121,46 +121,59 @@ class ConditionalFlow(nn.Module):
             "log_prior", torch.full((config.NUM_CANCER,), -math.log(config.NUM_CANCER))
         )
 
+    @staticmethod
+    def _fp32():
+        # The invertible flow must run in fp32: under CUDA fp16 autocast the volume term
+        # exp(s) and the density term (z**2).sum() over TRUNK_DIM dims overflow fp16 and
+        # NaN the loss mid-epoch. This disables autocast for the flow only (no-op on
+        # CPU/MPS, where autocast is already off). Inputs are cast to float on entry.
+        return torch.autocast(device_type="cuda", enabled=False)
+
     def _cond(self, y):
         return self.cond_net(self.label_embed(y))
 
     def forward(self, x, y):
-        c = self._cond(y)
-        z, logdet = x, torch.zeros(x.size(0), device=x.device)
-        for i, layer in enumerate(self.couplings):
-            z, ld = layer(z, c)
-            logdet = logdet + ld
-            if i < len(self.couplings) - 1:
-                z = torch.flip(z, [1])
-        return z, logdet
+        with self._fp32():
+            c = self._cond(y).float()
+            z, logdet = x.float(), torch.zeros(x.size(0), device=x.device)
+            for i, layer in enumerate(self.couplings):
+                z, ld = layer(z, c)
+                logdet = logdet + ld
+                if i < len(self.couplings) - 1:
+                    z = torch.flip(z, [1])
+            return z, logdet
 
     def inverse(self, z, y):
-        c = self._cond(y)
-        x = z
-        for i in reversed(range(len(self.couplings))):
-            if i < len(self.couplings) - 1:
-                x = torch.flip(x, [1])
-            x = self.couplings[i].inverse(x, c)
-        return x
+        with self._fp32():
+            c = self._cond(y).float()
+            x = z.float()
+            for i in reversed(range(len(self.couplings))):
+                if i < len(self.couplings) - 1:
+                    x = torch.flip(x, [1])
+                x = self.couplings[i].inverse(x, c)
+            return x
 
     def log_prob(self, x, y, detach_logdet: bool = False):
-        z, logdet = self.forward(x, y)
-        if detach_logdet:
-            # Used on the discriminative/classifier path so the classification loss
-            # cannot minimise itself by inflating the flow's (unbounded) volume term.
-            logdet = logdet.detach()
-        base = -0.5 * (z ** 2).sum(1) - 0.5 * self.dim * math.log(2 * math.pi)
-        return base + logdet
+        with self._fp32():
+            z, logdet = self.forward(x, y)
+            if detach_logdet:
+                # Used on the discriminative/classifier path so the classification loss
+                # cannot minimise itself by inflating the flow's (unbounded) volume term.
+                logdet = logdet.detach()
+            base = -0.5 * (z ** 2).sum(1) - 0.5 * self.dim * math.log(2 * math.pi)
+            return base + logdet
 
     def classify(self, x, detach_logdet: bool = True):
         # Score all C class hypotheses in one batched pass.  The coupling layers
         # are per-sample (LayerNorm, Linear, flip) so tiling x across C labels and
         # reshaping back is identical arithmetic to the old class-by-class loop.
-        b, c = x.size(0), self.num_classes
-        x_rep = x.repeat(c, 1)
-        y_rep = torch.arange(c, device=x.device).repeat_interleave(b)
-        logp = self.log_prob(x_rep, y_rep, detach_logdet=detach_logdet).view(c, b).t()
-        return logp + self.log_prior
+        with self._fp32():
+            x = x.float()
+            b, c = x.size(0), self.num_classes
+            x_rep = x.repeat(c, 1)
+            y_rep = torch.arange(c, device=x.device).repeat_interleave(b)
+            logp = self.log_prob(x_rep, y_rep, detach_logdet=detach_logdet).view(c, b).t()
+            return logp + self.log_prior
 
     @torch.no_grad()
     def sample(self, y, n=None):
