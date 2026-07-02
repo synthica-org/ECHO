@@ -129,18 +129,31 @@ def plot_reliability(probabilities, labels, save_path, n_bins=15, title_suffix="
     ax1.set_title(f"Reliability Diagram {title_suffix}")
     ax1.legend()
 
+    # Guard the degenerate cases (non-finite values, or every confidence (near)
+    # identical): matplotlib cannot build multiple finite-sized bins over a
+    # zero-width or non-finite data range.
+    finite_conf = confidence[np.isfinite(confidence)]
+    if finite_conf.size == 0:
+        finite_conf = np.zeros(1, dtype=float)
+    lo, hi = float(finite_conf.min()), float(finite_conf.max())
+    if hi - lo < 1e-6:
+        # Spread is a visual spike; a single centred bin avoids sub-epsilon bin
+        # widths that make matplotlib raise "cannot create finite-sized bins".
+        hist_bins = np.linspace(lo - 0.5, hi + 0.5, 2)
+    else:
+        hist_bins = min(50, max(5, len(np.unique(finite_conf))))
     ax2.hist(
-        confidence,
-        bins=min(50, max(5, len(np.unique(confidence)))),
+        finite_conf,
+        bins=hist_bins,
         alpha=0.7,
         color="steelblue",
         edgecolor="black",
     )
     ax2.axvline(
-        confidence.mean(),
+        float(finite_conf.mean()),
         color="red",
         linestyle="--",
-        label=f"avg={confidence.mean():.3f}",
+        label=f"avg={float(finite_conf.mean()):.3f}",
     )
     ax2.set_xlabel("Confidence")
     ax2.set_ylabel("Count")

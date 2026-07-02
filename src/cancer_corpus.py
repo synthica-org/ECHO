@@ -126,7 +126,7 @@ class CancerCorpusLoader:
             return pd.DataFrame()
         df = pd.DataFrame(records)
         print(f"  C-NMC corpus: {len(df):,} images")
-        for i, name in enumerate(Config.CANCER_CLASSES):
+        for i, name in enumerate(Config.RAW_CANCER_CLASSES):
             n = int((df["cancer_label"] == i).sum())
             if n:
                 print(f"    {name:8s}: {n:,}")
@@ -147,9 +147,9 @@ class CancerCorpusLoader:
         morph_df = morph_df.copy()
         morph_df["label_source"] = "morphology"
         present = set(corpus_df["cancer_label"].unique())
-        missing = [i for i in range(Config.NUM_CANCER) if i not in present]
+        missing = [i for i in range(Config.NUM_RAW_CANCER) if i not in present]
         if missing:
-            names = [Config.CANCER_CLASSES[i] for i in missing]
+            names = [Config.RAW_CANCER_CLASSES[i] for i in missing]
             print(f"  filling missing diagnosis classes from morphology map: {names}")
             extra = morph_df[morph_df["cancer_label"].isin(missing)]
             df = pd.concat([corpus_df, extra], ignore_index=True)

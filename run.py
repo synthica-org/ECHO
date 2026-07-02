@@ -21,6 +21,7 @@ configure_matplotlib_cache()
 from src.data import (
     DatasetLoader,
     CellDataset,
+    scope_to_active_cancer_classes,
     split_by_patient,
     build_balanced_eval,
     direct_diagnosis_rows,
@@ -1386,6 +1387,7 @@ def load_canonical_dataframe(config: Config) -> pd.DataFrame:
 
         df = CancerCorpusLoader.merge_with_morphology(corpus_df, morph_df)
 
+    df = scope_to_active_cancer_classes(df, config)
     return df
 
 
@@ -1549,10 +1551,17 @@ class _SyntheticDataset(Dataset):
         cell = str(self.cells[i])
         lab = LabelMapper.derived_labels(cell)
         image = torch.randn(3, self.config.IMAGE_SIZE, self.config.IMAGE_SIZE)
+        # derived_labels emits a raw 7-class cancer index; map it into the active
+        # class space so synthetic targets stay in [0, NUM_CANCER). Raw classes that
+        # are dropped (AML/CML/MPN) collapse to Healthy for this smoke-test fixture.
+        raw_to_active = {
+            raw: new for new, raw in enumerate(self.config.ACTIVE_CANCER_RAW_INDICES)
+        }
+        cancer_active = raw_to_active.get(int(lab["cancer_label"]), 0)
         return {
             "image": image,
             "cell_type": torch.tensor(lab["cell_type_idx"], dtype=torch.long),
-            "cancer": torch.tensor(lab["cancer_label"], dtype=torch.long),
+            "cancer": torch.tensor(cancer_active, dtype=torch.long),
             "hema_stage": torch.tensor(lab["hema_stage"], dtype=torch.long),
             "bmp": torch.tensor(lab["bmp_label"], dtype=torch.long),
             "severity": torch.tensor(lab["severity"], dtype=torch.long),
@@ -1621,7 +1630,7 @@ def cmd_smoke(config: Config):
         print(f"  {v} ok")
 
     print("baseline")
-    base = build_baseline("resnet18", config)
+    base = build_baseline("resnet18", config).to(config.DEVICE)
     preds, labels = _infer(base, test_loader, config.DEVICE)
     print(f"  resnet18: {len(preds)} preds")
 
@@ -2021,6 +2030,7 @@ def cmd_full50_suite(
     skip_fast,
     skip_baselines,
     skip_benchmark,
+    force_rerun=False,
 ):
     from src import stats
     from src.models import DiagnosticModel
@@ -2048,8 +2058,12 @@ def cmd_full50_suite(
         int(config.FAST_BOOTSTRAP_RESAMPLES), int(config.BOOTSTRAP_RESAMPLES)
     )
     config.BENCHMARK_MAX_BATCHES = int(benchmark_batches)
-    config.EARLY_STOP_PATIENCE = config.NUM_EPOCHS + 1
-    config.OVERFIT_PATIENCE = config.NUM_EPOCHS + 1
+    # Keep early stopping and the overfit guard ACTIVE. Disabling them (patience =
+    # NUM_EPOCHS + 1) forces every epoch to run and selects a checkpoint from a run
+    # that has already overfit; restore the real guards so the best checkpoint is
+    # chosen on genuine validation improvement.
+    config.EARLY_STOP_PATIENCE = 8
+    config.OVERFIT_PATIENCE = 3
     _sync_config_class(config)
     config.create_dirs()
     dump_run_config(
@@ -2072,7 +2086,7 @@ def cmd_full50_suite(
             "homologate_sources": config.HOMOLOGATE_SOURCES,
             "early_stop_patience": config.EARLY_STOP_PATIENCE,
             "overfit_patience": config.OVERFIT_PATIENCE,
-            "bounded_training": False,
+            "bounded_training": True,
         }
     )
 
@@ -2111,11 +2125,18 @@ def cmd_full50_suite(
 
     for variant in variants:
         print(f"\nfull-suite diagnostic variant: {variant}")
+        variant_metrics_dir = os.path.join(base_dirs["metrics"], "diagnostic", variant)
+        row_cache = os.path.join(variant_metrics_dir, "full50_row.json")
+        if not force_rerun and os.path.exists(row_cache):
+            print(f"  [resume] {variant} already complete; loading cached row {row_cache}")
+            with open(row_cache) as fh:
+                rows.append(json.load(fh))
+            continue
         _set_artifact_dirs(
             config,
             model_dir=os.path.join(base_dirs["model"], "diagnostic", variant),
             plots_dir=os.path.join(base_dirs["plots"], "diagnostic", variant),
-            metrics_dir=os.path.join(base_dirs["metrics"], "diagnostic", variant),
+            metrics_dir=variant_metrics_dir,
             benchmark_dir=base_dirs["benchmark"],
         )
         _sync_config_class(config)
@@ -2163,79 +2184,108 @@ def cmd_full50_suite(
             "eval_loss": eval_metrics.get("loss"),
         }
         row.update(secondary_eval)
+        os.makedirs(variant_metrics_dir, exist_ok=True)
+        with open(row_cache, "w") as fh:
+            json.dump(row, fh, indent=2, default=float)
         rows.append(row)
         del model, trainer
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
 
     if not skip_baselines:
-        print("\nfull-suite CNN baselines")
-        _set_artifact_dirs(
-            config,
-            model_dir=os.path.join(base_dirs["model"], "baselines"),
-            plots_dir=os.path.join(base_dirs["plots"], "baselines"),
-            metrics_dir=os.path.join(base_dirs["metrics"], "baselines"),
-            benchmark_dir=base_dirs["benchmark"],
+        baseline_cache = os.path.join(
+            base_dirs["metrics"], "baselines", "full50_baseline_rows.json"
         )
-        _sync_config_class(config)
-        baseline_df = run_baselines(
-            bundle.train_loader,
-            bundle.val_loader,
-            bundle.eval_loader,
-            config,
-            class_weights=class_weights_for_loss(bundle.class_weights, config),
-            names=tuple(baselines),
-            extra_eval_loaders=_secondary_eval_loaders(
-                bundle, config.PRIMARY_EVAL_SPLIT
-            ),
-        )
-        for _, row in baseline_df.iterrows():
-            out = row.to_dict()
-            out.update(
-                {
-                    "kind": "cnn_baseline",
-                    "status": "ok",
-                    "bounded_training": False,
-                    "pretrained": bool(config.PRETRAINED),
-                    "target_epochs": int(config.NUM_EPOCHS),
-                    "eval_accuracy": row.get("accuracy"),
-                    "eval_macro_f1": row.get("macro_f1"),
-                    "eval_balanced_acc": row.get("balanced_acc"),
-                }
+        if not force_rerun and os.path.exists(baseline_cache):
+            print("\n[resume] CNN baselines already complete; loading cached rows")
+            with open(baseline_cache) as fh:
+                rows.extend(json.load(fh))
+        else:
+            print("\nfull-suite CNN baselines")
+            _set_artifact_dirs(
+                config,
+                model_dir=os.path.join(base_dirs["model"], "baselines"),
+                plots_dir=os.path.join(base_dirs["plots"], "baselines"),
+                metrics_dir=os.path.join(base_dirs["metrics"], "baselines"),
+                benchmark_dir=base_dirs["benchmark"],
             )
-            rows.append(out)
+            _sync_config_class(config)
+            baseline_df = run_baselines(
+                bundle.train_loader,
+                bundle.val_loader,
+                bundle.eval_loader,
+                config,
+                class_weights=class_weights_for_loss(bundle.class_weights, config),
+                names=tuple(baselines),
+                extra_eval_loaders=_secondary_eval_loaders(
+                    bundle, config.PRIMARY_EVAL_SPLIT
+                ),
+            )
+            baseline_rows = []
+            for _, row in baseline_df.iterrows():
+                out = row.to_dict()
+                out.update(
+                    {
+                        "kind": "cnn_baseline",
+                        "status": "ok",
+                        "bounded_training": False,
+                        "pretrained": bool(config.PRETRAINED),
+                        "target_epochs": int(config.NUM_EPOCHS),
+                        "eval_accuracy": row.get("accuracy"),
+                        "eval_macro_f1": row.get("macro_f1"),
+                        "eval_balanced_acc": row.get("balanced_acc"),
+                    }
+                )
+                baseline_rows.append(out)
+            os.makedirs(os.path.dirname(baseline_cache), exist_ok=True)
+            with open(baseline_cache, "w") as fh:
+                json.dump(baseline_rows, fh, indent=2, default=float)
+            rows.extend(baseline_rows)
 
     if not skip_fast:
-        print("\nfull-suite fast classical classifiers")
-        _set_artifact_dirs(
-            config,
-            model_dir=os.path.join(base_dirs["model"], "fast_ml"),
-            plots_dir=os.path.join(base_dirs["plots"], "fast_ml"),
-            metrics_dir=os.path.join(base_dirs["metrics"], "fast_ml"),
-            benchmark_dir=base_dirs["benchmark"],
+        fast_cache = os.path.join(
+            base_dirs["metrics"], "fast_ml", "full50_fast_rows.json"
         )
-        _sync_config_class(config)
-        fast_df = run_fast_ml_suite(
-            bundle.splits["train"],
-            bundle.splits["val"],
-            bundle.splits[config.PRIMARY_EVAL_SPLIT],
-            config,
-            model_names=tuple(fast_models),
-            extra_eval_dfs=_secondary_eval_frames(bundle, config.PRIMARY_EVAL_SPLIT),
-        )
-        for _, row in fast_df.iterrows():
-            out = row.to_dict()
-            out.update(
-                {
-                    "kind": "fast_ml",
-                    "bounded_training": False,
-                    "pretrained": None,
-                    "target_epochs": None,
-                    "epochs_completed": None,
-                    "train_steps_per_epoch": None,
-                }
+        if not force_rerun and os.path.exists(fast_cache):
+            print("\n[resume] fast classical classifiers already complete; loading cached rows")
+            with open(fast_cache) as fh:
+                rows.extend(json.load(fh))
+        else:
+            print("\nfull-suite fast classical classifiers")
+            _set_artifact_dirs(
+                config,
+                model_dir=os.path.join(base_dirs["model"], "fast_ml"),
+                plots_dir=os.path.join(base_dirs["plots"], "fast_ml"),
+                metrics_dir=os.path.join(base_dirs["metrics"], "fast_ml"),
+                benchmark_dir=base_dirs["benchmark"],
             )
-            rows.append(out)
+            _sync_config_class(config)
+            fast_df = run_fast_ml_suite(
+                bundle.splits["train"],
+                bundle.splits["val"],
+                bundle.splits[config.PRIMARY_EVAL_SPLIT],
+                config,
+                model_names=tuple(fast_models),
+                extra_eval_dfs=_secondary_eval_frames(bundle, config.PRIMARY_EVAL_SPLIT),
+            )
+            fast_rows = []
+            for _, row in fast_df.iterrows():
+                out = row.to_dict()
+                out.update(
+                    {
+                        "kind": "fast_ml",
+                        "bounded_training": False,
+                        "pretrained": None,
+                        "target_epochs": None,
+                        "epochs_completed": None,
+                        "train_steps_per_epoch": None,
+                    }
+                )
+                fast_rows.append(out)
+            os.makedirs(os.path.dirname(fast_cache), exist_ok=True)
+            with open(fast_cache, "w") as fh:
+                json.dump(fast_rows, fh, indent=2, default=float)
+            rows.extend(fast_rows)
 
     if not skip_benchmark:
         print("\nfull-suite throughput benchmarks")
@@ -3007,6 +3057,12 @@ def main():
         action="store_true",
         help="skip throughput-only benchmarks",
     )
+    p_full50.add_argument(
+        "--force-rerun",
+        action="store_true",
+        help="recompute stages even if cached results exist (default: resume/skip "
+        "completed variants and stages, so a re-run after a Colab disconnect continues)",
+    )
     p_audit = sub.add_parser(
         "audit-paper-readiness",
         help="write a gate-by-gate report for dataset, leakage, suite, plot, and conclusion readiness",
@@ -3543,6 +3599,7 @@ def main():
             skip_fast=args.skip_fast,
             skip_baselines=args.skip_baselines,
             skip_benchmark=args.skip_benchmark,
+            force_rerun=args.force_rerun,
         )
     elif args.command == "audit-paper-readiness":
         cmd_audit_paper_readiness(
