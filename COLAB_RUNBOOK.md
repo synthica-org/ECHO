@@ -9,11 +9,46 @@ costs you more than the stage that was mid-flight — you re-run one cell and it
 
 ## TL;DR
 
-1. Open `notebooks/colab_run.ipynb` in Colab, set runtime to **T4 GPU**.
-2. Set `REPO_URL` (cell 3) and have `kaggle.json` ready (cell 6).
-3. Run cells top to bottom. Cell 9 is the long job.
-4. If disconnected: reopen, run cells 1–4 (fast), then re-run cell 9. It skips finished work.
-5. Results land in `Drive/MyDrive/bibm_inverse_diagnosis/results_full50/`.
+Set the Colab runtime to **T4 GPU**, then run these steps as cells (top to bottom). The last
+step is the long job; everything is resumable — if Colab disconnects, re-run the setup cells then
+the run cell and it skips finished work. Results land in `Drive/MyDrive/bibm_inverse_diagnosis/`.
+
+## Colab cell sequence (build these cells)
+
+This project ships the runner (`run_everything.sh`) and a GPU smoke test; the cells below just wire
+Colab (GPU, Drive, code, deps, data) around them. Keep raw datasets on **local disk**, not Drive.
+
+1. **GPU check** — `!nvidia-smi`; `import torch; assert torch.cuda.is_available()`.
+2. **Mount Drive** — `from google.colab import drive; drive.mount('/content/drive')`; make
+   `DRIVE_ROOT='/content/drive/MyDrive/bibm_inverse_diagnosis'`.
+3. **Get code** — `git clone <REPO_URL> /content/IEEEV5InverseAIDiagnoser`; `os.chdir(...)`.
+4. **Results→Drive** — symlink `results_full50` and `results_seed42/43/44` into `DRIVE_ROOT`
+   (so checkpoints survive disconnects). Do **not** symlink `data/` (Drive FUSE cripples image loading).
+5. **Install deps** — `!pip install -q -r requirements.txt kaggle`; re-assert `torch.cuda.is_available()`
+   (the `>=` pins keep Colab's CUDA torch; pip won't downgrade it).
+6. **Kaggle creds** — copy `kaggle.json` to `/root/.kaggle/kaggle.json`, `chmod 600`.
+7. **Download datasets** — `!python setup_datasets.py` (idempotent; pulls matek19, bone_marrow, cnmc,
+   mds_bone_marrow via figshare, cll_lymphoma via kaggle).
+8. **Pre-flight (fail fast)** — build the df and assert all 4 classes present + write the normalized set:
+   ```python
+   from src.config import Config
+   from run import load_canonical_dataframe
+   cfg = Config(); cfg.create_dirs()
+   df = load_canonical_dataframe(cfg)           # scopes to 4 classes; writes data/normalized/*.csv
+   names = dict(enumerate(cfg.CANCER_CLASSES))
+   counts = df['cancer_label'].map(names).value_counts(); print(len(df)); print(counts.to_string())
+   missing = [c for c in cfg.CANCER_CLASSES if c not in set(counts.index)]
+   assert not missing, f'MISSING {missing} — a dataset failed to download.'
+   ```
+9. **GPU smoke** — `!python run.py smoke` (~1–2 min; proves the CUDA path, incl. fp32 flow, doesn't NaN).
+10. **FULL RUN** — set env then run the suite:
+    ```python
+    import os
+    os.environ.update(EPOCHS='50', IMG='224', BATCH='32', WORKERS='2',
+                      EVAL_SPLIT='balanced_test', SEEDS='42 43 44')
+    !bash run_everything.sh
+    ```
+11. **Collect** — read `results_full50/metrics/full50_summary.csv` and list `results_full50/paper/`.
 
 ---
 
