@@ -32,6 +32,17 @@ from . import stats
 
 
 class Trainer:
+    # (task_name, model_output_logits_key, batch_label_key) for every evaluated head.
+    # BMP / hema-stage read the trunk-level flow-conditioned heads so all five tasks are
+    # available for every variant (Option 2 per-task evaluation).
+    _EVAL_TASK_SPEC = [
+        ("cancer", "cancer_logits", "cancer"),
+        ("severity", "severity_logits", "severity"),
+        ("prognosis", "prognosis_logits", "prognosis"),
+        ("hema_stage", "hema_logits", "hema_stage"),
+        ("bmp", "bmp_logits", "bmp"),
+    ]
+
     def __init__(self, model, config: Config, cancer_class_weights=None):
         self.config = config
         self.device = config.DEVICE
@@ -130,6 +141,26 @@ class Trainer:
             )
             * cfg.PROGNOSIS_WEIGHT
         )
+        # BMP and hematopoiesis-stage are supervised on the trunk-level flow-conditioned
+        # heads (Option 2). These exist for every variant, so -- unlike the morphology
+        # branch's cell-type head below -- they are trained even for cnn_cinn, which has
+        # no morphology branch.
+        loss += (
+            self.hema_loss(
+                outputs["hema_logits"],
+                targets["hema"],
+                sample_weight=aux_weight,
+            )
+            * cfg.HEMA_WEIGHT
+        )
+        loss += (
+            self.bmp_loss(
+                outputs["bmp_logits"],
+                targets["bmp"],
+                sample_weight=aux_weight,
+            )
+            * cfg.BMP_WEIGHT
+        )
         if "cnn_cancer" in outputs:
             loss += (
                 self.cnn_cancer_loss(
@@ -140,6 +171,9 @@ class Trainer:
                 * cfg.CNN_CANCER_WEIGHT
             )
         if "yolo_cell_type" in outputs:
+            # Morphology-branch cell-type supervision (representation learning for the
+            # YOLO branch). The BMP/hema-stage supervision now lives on the trunk-level
+            # flow-conditioned heads above, so it is not duplicated here.
             loss += (
                 self.cell_type_loss(
                     outputs["yolo_cell_type"],
@@ -147,22 +181,6 @@ class Trainer:
                     sample_weight=aux_weight,
                 )
                 * cfg.CELL_TYPE_WEIGHT
-            )
-            loss += (
-                self.hema_loss(
-                    outputs["yolo_hema"],
-                    targets["hema"],
-                    sample_weight=aux_weight,
-                )
-                * cfg.HEMA_WEIGHT
-            )
-            loss += (
-                self.bmp_loss(
-                    outputs["yolo_bmp"],
-                    targets["bmp"],
-                    sample_weight=aux_weight,
-                )
-                * cfg.BMP_WEIGHT
             )
         if "fusion_ensemble" in outputs:
             loss += (
@@ -291,23 +309,17 @@ class Trainer:
                 with self._autocast():
                     outputs = self.model(images, condition=condition)
                 steps += 1
-                for out_key, label_key in [
-                    ("cancer_logits", "cancer"),
-                    ("severity_logits", "severity"),
-                    ("prognosis_logits", "prognosis"),
-                ]:
-                    store[f"{label_key}_preds"].extend(
-                        outputs[out_key].argmax(1).cpu().numpy()
-                    )
-                    store[f"{label_key}_labels"].extend(batch[label_key].cpu().numpy())
-                if "yolo_hema" in outputs:
-                    store["hema_stage_preds"].extend(
-                        outputs["yolo_hema"].argmax(1).cpu().numpy()
-                    )
-                    store["hema_stage_labels"].extend(batch["hema_stage"].cpu().numpy())
-                    store["bmp_preds"].extend(outputs["yolo_bmp"].argmax(1).cpu().numpy())
-                    store["bmp_labels"].extend(batch["bmp"].cpu().numpy())
-                store["cancer_probs"].extend(outputs["cancer_probs"].cpu().numpy())
+                # All five heads are evaluated for every variant. BMP and hema-stage use
+                # the trunk-level flow-conditioned heads (bmp_logits/hema_logits), which
+                # exist for every variant including cnn_cinn. For each head we store the
+                # predicted label, true label, and the full probability vector so the
+                # per-task metrics and per-head probability files can be built later.
+                for task, out_key, label_key in self._EVAL_TASK_SPEC:
+                    logits = outputs[out_key]
+                    probs = F.softmax(logits.float(), dim=1)
+                    store[f"{task}_preds"].extend(logits.argmax(1).cpu().numpy())
+                    store[f"{task}_labels"].extend(batch[label_key].cpu().numpy())
+                    store[f"{task}_probs"].extend(probs.cpu().numpy())
                 store["cancer_logits"].extend(outputs["cancer_logits"].cpu().numpy())
                 total_loss += self.cancer_loss(
                     outputs["cancer_logits"],
@@ -318,9 +330,7 @@ class Trainer:
                 ).item()
 
         metrics = {"loss": total_loss / max(steps, 1)}
-        tasks = ["cancer", "severity", "prognosis"]
-        if "hema_stage_preds" in store:
-            tasks += ["hema_stage", "bmp"]
+        tasks = [task for task, _, _ in self._EVAL_TASK_SPEC]
         task_num_classes = {
             "cancer": self.config.NUM_CANCER,
             "severity": self.config.NUM_SEVERITY,
@@ -761,6 +771,11 @@ class Trainer:
         df["confidence"] = probs.max(axis=1)
         df.to_csv(os.path.join(cfg.METRICS_DIR, "probability_outputs.csv"), index=False)
 
+        # Per-head probability files for all five tasks: predicted + true label + the
+        # full probability vector. These are the inputs to the later per-task metrics,
+        # the full-vs-yolo_cnn significance test, and the grouped-bar plot.
+        self._save_per_task_probability_outputs(store)
+
         report = classification_report(
             labels,
             preds,
@@ -816,6 +831,33 @@ class Trainer:
 
         if len(set(preds.tolist())) < 2 or float(df["confidence"].std()) < 1e-3:
             print("warning: model collapsed to one class or flat confidence")
+
+    def _save_per_task_probability_outputs(self, store):
+        cfg = self.config
+        task_classes = {
+            "cancer": cfg.CANCER_CLASSES,
+            "severity": cfg.SEVERITY,
+            "prognosis": cfg.PROGNOSIS,
+            "hema_stage": cfg.HEMA_STAGES,
+            "bmp": cfg.BMP_CLASSES,
+        }
+        os.makedirs(cfg.METRICS_DIR, exist_ok=True)
+        for task, _, _ in self._EVAL_TASK_SPEC:
+            probs_list = store.get(f"{task}_probs")
+            labels_list = store.get(f"{task}_labels")
+            if not probs_list or not labels_list:
+                continue
+            probs = np.array(probs_list)
+            labels = np.array(labels_list)
+            preds = probs.argmax(axis=1)
+            class_names = task_classes[task]
+            df = pd.DataFrame(probs, columns=[f"prob_{c}" for c in class_names])
+            df["true_label"] = labels
+            df["predicted"] = preds
+            df["correct"] = (labels == preds).astype(int)
+            df["confidence"] = probs.max(axis=1)
+            path = os.path.join(cfg.METRICS_DIR, f"probability_outputs_{task}.csv")
+            df.to_csv(path, index=False)
 
     def _plot_confusion(self, y_true, y_pred):
         cfg = self.config

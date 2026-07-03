@@ -285,7 +285,9 @@ class Config:
     ]
     MIN_DIRECT_DIAGNOSIS_PATIENTS_PER_CLASS = 5
 
-    SAMPLE_FRACTION = None 
+    # Same-day Option 2 run: subsample patients to 25% for a faster end-to-end pass.
+    # Set back to None for a full-fidelity run.
+    SAMPLE_FRACTION = 0.25
 
     TRAIN_RATIO = 0.70
     VAL_RATIO = 0.15

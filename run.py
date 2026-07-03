@@ -1909,6 +1909,8 @@ def cmd_full50_suite(
     skip_fast,
     skip_baselines,
     skip_benchmark,
+    sample_fraction=None,
+    seeds=None,
 ):
     from src import stats
     from src.models import DiagnosticModel
@@ -1920,8 +1922,21 @@ def cmd_full50_suite(
     result_root = os.path.join(config.BASE_DIR, "results_full50")
     _set_results_dir(config, result_root)
 
+    # Seed handling: the suite consumes a single seed. If several are passed, use the
+    # first and warn (multi-seed looping would fork the shared output paths).
+    seeds = list(seeds) if seeds else [config.SEED]
+    if len(seeds) > 1:
+        print(f"warning: multiple seeds {seeds} given; running only seed {seeds[0]}")
+    config.SEED = int(seeds[0])
+    set_global_seed(config.SEED, config.DETERMINISTIC)
+
     config.NUM_EPOCHS = int(epochs)
-    config.SAMPLE_FRACTION = None
+    # Honor an explicit --sample-fraction (0 or negative -> full fidelity). When the flag
+    # is omitted it defaults to Config.SAMPLE_FRACTION.
+    if sample_fraction is None:
+        config.SAMPLE_FRACTION = None
+    else:
+        config.SAMPLE_FRACTION = float(sample_fraction) if float(sample_fraction) > 0 else None
     config.IMAGE_SIZE = int(image_size)
     config.BATCH_SIZE = int(batch_size)
     config.MAX_TRAIN_BATCHES_PER_EPOCH = None
@@ -2060,6 +2075,28 @@ def cmd_full50_suite(
         del model, trainer
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
+
+    # Option 2 per-task aggregation: build per_task_metrics.csv, aux_significance.json
+    # (full-vs-yolo_cnn on BMP + hema-stage, plus the subtype reverse-leak guard), and
+    # the grouped-bar macro-F1 plot across the five tasks. Reads the per-variant per-head
+    # probability files written by trainer.finalize.
+    try:
+        from src.evaluation_visuals import build_per_task_report
+
+        report = build_per_task_report(
+            diagnostic_metrics_dir=os.path.join(base_dirs["metrics"], "diagnostic"),
+            variants=list(variants),
+            out_metrics_dir=base_dirs["metrics"],
+            out_plots_dir=base_dirs["plots"],
+            config=config,
+            dataset_stats_path=os.path.join(base_dirs["metrics"], "dataset_stats.json"),
+        )
+        print(f"\nwrote per-task report: {report['per_task_metrics_csv']}")
+        rev = report["significance"].get("reverse_leakage_check", {})
+        if rev.get("red_flag_full_beats_yolo_cnn"):
+            print("*** subtype reverse-leak RED FLAG set in aux_significance.json ***")
+    except Exception as exc:
+        print(f"warning: per-task report skipped ({exc})")
 
     if not skip_baselines:
         print("\nfull-suite CNN baselines")
@@ -2879,6 +2916,21 @@ def main():
     p_full50.add_argument("--workers", type=int, default=-1)
     p_full50.add_argument("--benchmark-batches", type=int, default=32)
     p_full50.add_argument(
+        "--sample-fraction",
+        type=float,
+        default=Config.SAMPLE_FRACTION,
+        help="patient sub-sample fraction; None/omit uses the Config default "
+        "(0.25 for a same-day run). Pass a value or 0 to force full-fidelity (None).",
+    )
+    p_full50.add_argument(
+        "--seeds",
+        type=int,
+        nargs="+",
+        default=[Config.SEED],
+        help="global seed(s); the suite runs the first seed (multi-seed looping is "
+        "not wired into the shared summary).",
+    )
+    p_full50.add_argument(
         "--no-pretrained",
         action="store_true",
         help="debug/offline only: disable ImageNet weights for neural backbones",
@@ -3451,6 +3503,8 @@ def main():
             skip_fast=args.skip_fast,
             skip_baselines=args.skip_baselines,
             skip_benchmark=args.skip_benchmark,
+            sample_fraction=args.sample_fraction,
+            seeds=args.seeds,
         )
     elif args.command == "audit-paper-readiness":
         cmd_audit_paper_readiness(

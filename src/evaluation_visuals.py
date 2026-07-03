@@ -49,6 +49,273 @@ def _numeric(series, default=np.nan):
     return pd.to_numeric(series, errors="coerce") if series is not None else default
 
 
+# ---------------------------------------------------------------------------
+# Option 2: per-task metrics, full-vs-yolo_cnn significance, grouped-bar plot.
+# ---------------------------------------------------------------------------
+
+# Ordered so the grouped-bar plot and per_task_metrics.csv read subtype first, then the
+# four auxiliary heads that the flow density feeds.
+PER_TASK_ORDER = ["cancer", "severity", "prognosis", "hema_stage", "bmp"]
+# Non-derived auxiliary tasks are the only ones eligible for a contribution claim; the
+# full-vs-yolo_cnn significance test is run on these.
+CONTRIBUTION_CANDIDATE_TASKS = ["bmp", "hema_stage"]
+
+
+def _load_task_probability_frame(variant_dir: str, task: str) -> Optional[pd.DataFrame]:
+    path = os.path.join(variant_dir, f"probability_outputs_{task}.csv")
+    if not os.path.exists(path):
+        return None
+    df = pd.read_csv(path)
+    if "true_label" not in df.columns or "predicted" not in df.columns:
+        return None
+    return df
+
+
+def _paired_macro_f1_diff_ci(
+    y_true, pred_full, pred_other, n_resamples=2000, alpha=0.05, seed=42
+) -> Dict[str, float]:
+    """Paired bootstrap CI for macro-F1(full) - macro-F1(other) on the same samples."""
+    y_true = np.asarray(y_true)
+    pred_full = np.asarray(pred_full)
+    pred_other = np.asarray(pred_other)
+    n = len(y_true)
+    labels = sorted(set(y_true.tolist()) | set(pred_full.tolist()) | set(pred_other.tolist()))
+
+    def _mf1(a, b):
+        return f1_score(a, b, labels=labels, average="macro", zero_division=0)
+
+    point = float(_mf1(y_true, pred_full) - _mf1(y_true, pred_other))
+    if n == 0:
+        return {"point": point, "lower": 0.0, "upper": 0.0}
+    rng = np.random.default_rng(seed)
+    diffs = np.empty(int(n_resamples))
+    for i in range(int(n_resamples)):
+        idx = rng.integers(0, n, n)
+        diffs[i] = _mf1(y_true[idx], pred_full[idx]) - _mf1(y_true[idx], pred_other[idx])
+    return {
+        "point": point,
+        "lower": float(np.percentile(diffs, 100 * alpha / 2)),
+        "upper": float(np.percentile(diffs, 100 * (1 - alpha / 2))),
+    }
+
+
+def build_per_task_report(
+    diagnostic_metrics_dir: str,
+    variants: List[str],
+    out_metrics_dir: str,
+    out_plots_dir: str,
+    config,
+    dataset_stats_path: Optional[str] = None,
+) -> Dict[str, object]:
+    """Aggregate the per-variant per-head probability files into:
+
+    * ``per_task_metrics.csv`` -- one row per (task, variant) with macro-F1,
+      balanced accuracy, bootstrap CI, and support.
+    * ``aux_significance.json`` -- full-vs-yolo_cnn paired significance on the
+      non-derived auxiliary tasks (BMP, hema-stage), plus a subtype reverse-leak check.
+    * a grouped-bar macro-F1 plot across the five tasks.
+    """
+    from . import stats
+
+    os.makedirs(out_metrics_dir, exist_ok=True)
+    os.makedirs(out_plots_dir, exist_ok=True)
+
+    task_num_classes = {
+        "cancer": config.NUM_CANCER,
+        "severity": config.NUM_SEVERITY,
+        "prognosis": config.NUM_PROGNOSIS,
+        "hema_stage": config.NUM_HEMA,
+        "bmp": config.NUM_BMP,
+    }
+
+    # frames[(task, variant)] -> probability dataframe
+    frames: Dict[Tuple[str, str], pd.DataFrame] = {}
+    rows: List[Dict[str, object]] = []
+    for task in PER_TASK_ORDER:
+        labels = list(range(task_num_classes[task]))
+        for variant in variants:
+            variant_dir = os.path.join(diagnostic_metrics_dir, variant)
+            df = _load_task_probability_frame(variant_dir, task)
+            if df is None or not len(df):
+                continue
+            frames[(task, variant)] = df
+            y_true = df["true_label"].to_numpy()
+            y_pred = df["predicted"].to_numpy()
+            ci = stats.metrics_with_ci(
+                y_true, y_pred,
+                getattr(config, "BOOTSTRAP_RESAMPLES", 2000),
+                getattr(config, "CI_ALPHA", 0.05),
+                getattr(config, "SEED", 42),
+                labels=labels,
+            )
+            rows.append({
+                "task": task,
+                "variant": variant,
+                "macro_f1": round(ci["macro_f1"]["point"], 6),
+                "balanced_acc": round(ci["balanced_accuracy"]["point"], 6),
+                "ci_low": round(ci["macro_f1"]["lower"], 6),
+                "ci_high": round(ci["macro_f1"]["upper"], 6),
+                "support": int(len(df)),
+            })
+
+    per_task_df = pd.DataFrame(rows, columns=[
+        "task", "variant", "macro_f1", "balanced_acc", "ci_low", "ci_high", "support",
+    ])
+    per_task_path = os.path.join(out_metrics_dir, "per_task_metrics.csv")
+    per_task_df.to_csv(per_task_path, index=False)
+
+    # Which non-derived aux tasks are eligible for a contribution claim.
+    eligible_tasks = None
+    if dataset_stats_path and os.path.exists(dataset_stats_path):
+        audit = (_read_json(dataset_stats_path) or {}).get("label_independence_audit", {})
+        eligible_tasks = set(audit.get("eligible_tasks", []))
+
+    significance = _build_aux_significance(
+        frames, config, eligible_tasks, out_metrics_dir
+    )
+
+    plot_path = os.path.join(out_plots_dir, "per_task_macro_f1.png")
+    _plot_per_task_grouped_bars(per_task_df, variants, plot_path)
+
+    return {
+        "per_task_metrics_csv": per_task_path,
+        "aux_significance_json": os.path.join(out_metrics_dir, "aux_significance.json"),
+        "plot": plot_path,
+        "significance": significance,
+    }
+
+
+def _build_aux_significance(frames, config, eligible_tasks, out_metrics_dir) -> Dict:
+    from . import stats
+
+    payload: Dict[str, object] = {
+        "comparison": "full_vs_yolo_cnn",
+        "tasks": {},
+        "reverse_leakage_check": {},
+        "notes": (
+            "Significance is only meaningful on non-derived auxiliary tasks. Severity "
+            "and prognosis are deterministic functions of subtype and are excluded."
+        ),
+    }
+    seed = getattr(config, "SEED", 42)
+    n_boot = getattr(config, "BOOTSTRAP_RESAMPLES", 2000)
+    alpha = getattr(config, "CI_ALPHA", 0.05)
+
+    contribution_tasks = []
+    for task in CONTRIBUTION_CANDIDATE_TASKS:
+        full = frames.get((task, "full"))
+        yolo = frames.get((task, "yolo_cnn"))
+        if full is None or yolo is None:
+            payload["tasks"][task] = {"status": "missing_variant"}
+            continue
+        if len(full) != len(yolo):
+            payload["tasks"][task] = {"status": "length_mismatch"}
+            continue
+        y_true = full["true_label"].to_numpy()
+        if not np.array_equal(y_true, yolo["true_label"].to_numpy()):
+            payload["tasks"][task] = {"status": "unpaired_true_labels"}
+            continue
+        pred_full = full["predicted"].to_numpy()
+        pred_yolo = yolo["predicted"].to_numpy()
+        mcnemar = stats.mcnemar_test(y_true, pred_full, pred_yolo)
+        diff_ci = _paired_macro_f1_diff_ci(
+            y_true, pred_full, pred_yolo, n_boot, alpha, seed
+        )
+        derived = (eligible_tasks is not None) and (task not in eligible_tasks)
+        p_value = float(mcnemar["p_value"])
+        significant = (p_value < alpha) and (diff_ci["point"] > 0)
+        claim_supported = bool(significant and not derived)
+        if claim_supported:
+            contribution_tasks.append(task)
+        payload["tasks"][task] = {
+            "status": "ok",
+            "n": int(len(y_true)),
+            "mcnemar": mcnemar,
+            "p_value": p_value,
+            "macro_f1_diff_full_minus_yolo": diff_ci,
+            "derived_from_subtype": bool(derived) if eligible_tasks is not None else None,
+            "significant": bool(significant),
+            "contribution_claim_supported": claim_supported,
+        }
+
+    # Reverse-leak guard: full must NOT beat yolo_cnn on subtype.
+    full_c = frames.get(("cancer", "full"))
+    yolo_c = frames.get(("cancer", "yolo_cnn"))
+    if full_c is not None and yolo_c is not None:
+        labels = list(range(config.NUM_CANCER))
+        f_mf1 = f1_score(
+            full_c["true_label"], full_c["predicted"],
+            labels=labels, average="macro", zero_division=0,
+        )
+        y_mf1 = f1_score(
+            yolo_c["true_label"], yolo_c["predicted"],
+            labels=labels, average="macro", zero_division=0,
+        )
+        diff_ci = None
+        if len(full_c) == len(yolo_c) and np.array_equal(
+            full_c["true_label"].to_numpy(), yolo_c["true_label"].to_numpy()
+        ):
+            diff_ci = _paired_macro_f1_diff_ci(
+                full_c["true_label"].to_numpy(),
+                full_c["predicted"].to_numpy(),
+                yolo_c["predicted"].to_numpy(),
+                n_boot, alpha, seed,
+            )
+        # Red flag only if the improvement is significant (CI excludes 0), not on point noise.
+        red_flag = bool(diff_ci is not None and diff_ci["lower"] > 0)
+        payload["reverse_leakage_check"] = {
+            "subtype_macro_f1_full": round(float(f_mf1), 6),
+            "subtype_macro_f1_yolo_cnn": round(float(y_mf1), 6),
+            "macro_f1_diff_full_minus_yolo": diff_ci,
+            "red_flag_full_beats_yolo_cnn": red_flag,
+            "action": (
+                "STOP: 'full' significantly beats 'yolo_cnn' on subtype -- possible "
+                "reverse leakage; investigate before reporting."
+                if red_flag else
+                "ok: 'full' subtype macro-F1 within noise of 'yolo_cnn'."
+            ),
+        }
+        if red_flag:
+            print(
+                "\n*** REVERSE-LEAKAGE RED FLAG *** 'full' subtype macro-F1 "
+                f"({f_mf1:.4f}) significantly exceeds 'yolo_cnn' ({y_mf1:.4f}). "
+                "STOP and investigate before making any claim."
+            )
+
+    payload["contribution_claim_tasks"] = contribution_tasks
+    _write_json(os.path.join(out_metrics_dir, "aux_significance.json"), payload)
+    return payload
+
+
+def _plot_per_task_grouped_bars(per_task_df: pd.DataFrame, variants: List[str], path: str):
+    if per_task_df.empty:
+        _placeholder(path, "Per-task macro-F1", "no per-task metrics available")
+        return
+    tasks = [t for t in PER_TASK_ORDER if t in set(per_task_df["task"])]
+    variants = [v for v in variants if v in set(per_task_df["variant"])]
+    x = np.arange(len(tasks))
+    width = 0.8 / max(len(variants), 1)
+    fig, ax = plt.subplots(figsize=(12, 6))
+    for i, variant in enumerate(variants):
+        vals = []
+        for task in tasks:
+            sel = per_task_df[
+                (per_task_df["task"] == task) & (per_task_df["variant"] == variant)
+            ]
+            vals.append(float(sel["macro_f1"].iloc[0]) if len(sel) else 0.0)
+        ax.bar(x + i * width - 0.4 + width / 2, vals, width, label=variant)
+    ax.set_xticks(x)
+    ax.set_xticklabels(tasks, rotation=20)
+    ax.set_ylabel("macro-F1")
+    ax.set_ylim(0, 1)
+    ax.set_title("Per-task macro-F1 by variant")
+    ax.legend(title="variant")
+    ax.grid(True, axis="y", alpha=0.3)
+    plt.tight_layout()
+    plt.savefig(path, dpi=150, bbox_inches="tight")
+    plt.close()
+
+
 def _model_rows(summary: pd.DataFrame) -> pd.DataFrame:
     if summary.empty or "kind" not in summary:
         return pd.DataFrame()

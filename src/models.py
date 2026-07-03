@@ -211,8 +211,20 @@ class DiagnosticModel(nn.Module):
         self.patient_pool = PatientAggregator(
             config.TRUNK_DIM, mode=getattr(config, "MIL_POOL_MODE", "attention")
         )
-        self.severity_head = self._mlp(config.TRUNK_DIM, config.NUM_SEVERITY, config)
-        self.prognosis_head = self._mlp(config.TRUNK_DIM, config.NUM_PROGNOSIS, config)
+        # Option 2: the CINN class-conditional flow density feeds ONLY the auxiliary
+        # heads (BMP, hematopoiesis stage, severity, prognosis) -- never cancer subtype.
+        # Every aux head is widened by NUM_CANCER so its input is concat([trunk,
+        # flow_density]); flow_density is a real detached density for flow variants and
+        # a zero vector for yolo_cnn, so the head dimensions match across all variants.
+        aux_in_dim = config.TRUNK_DIM + config.NUM_CANCER
+        self.severity_head = self._mlp(aux_in_dim, config.NUM_SEVERITY, config)
+        self.prognosis_head = self._mlp(aux_in_dim, config.NUM_PROGNOSIS, config)
+        # Trunk-level BMP / hema-stage heads are the authoritative (reported/evaluated)
+        # predictions for those tasks and exist for every variant, including cnn_cinn
+        # which has no morphology branch. The morphology branch keeps its own
+        # cell-type head as representation supervision (see MorphBranch).
+        self.bmp_head = self._mlp(aux_in_dim, config.NUM_BMP, config)
+        self.hema_head = self._mlp(aux_in_dim, config.NUM_HEMA, config)
         if self.use_flow:
             self.flow = ConditionalFlow(config, config.TRUNK_DIM)
 
@@ -290,6 +302,10 @@ class DiagnosticModel(nn.Module):
 
         # Discriminative cancer logits: trunk head optionally blended with the fusion
         # ensemble. Both are raw logits, so this stays consistently in logit space.
+        # LEAKAGE GUARD (Option 2): the cancer-subtype logits are a pure function of the
+        # trunk (and the discriminative fusion ensemble). No flow density and no
+        # auxiliary-head tensor enters here, directly or indirectly. FLOW_BLEND stays
+        # 0.0 so the flow never touches the subtype prediction.
         disc = self.fusion.logistic(trunk)
         out["disc_cancer_logits"] = disc
         cancer_logits = disc
@@ -298,40 +314,48 @@ class DiagnosticModel(nn.Module):
                 (1 - self.config.FUSION_BLEND) * disc
                 + self.config.FUSION_BLEND * fusion_out["ensemble_logits"]
             )
+        assert self.config.FLOW_BLEND == 0.0, (
+            "FLOW_BLEND must stay 0.0: the class-conditional flow must never be blended "
+            "into the cancer-subtype classifier (target-leakage / training-collapse guard)."
+        )
         out["cancer_logits"] = cancer_logits
 
-        out["severity_logits"] = self.severity_head(trunk)
-        out["prognosis_logits"] = self.prognosis_head(trunk)
-
+        # Class-conditional flow density, computed BEFORE the auxiliary heads so it can
+        # condition them. The flow is trained solely by its own NLL term; the density
+        # handed to the aux heads is DETACHED, so no auxiliary gradient flows into the
+        # flow, and the flow stays detached from the trunk (flow_trunk = trunk.detach()).
         flow_enabled = self.use_flow and ablation_mode not in {"yolo_cnn_no_cinn", "cnn_only", "yolo_only"}
         if flow_enabled:
-            # Treat the CINN as a read-only inverse/density head over the learned
-            # representation. Its NLL objective should train the flow parameters,
-            # not reshape the shared CNN/fusion trunk away from the classifier.
             flow_trunk = trunk.detach()
             if cancer_labels is not None:
                 out["flow_log_prob"] = self.flow.log_prob(flow_trunk, cancer_labels)
-            flow_logits = None
-            if self.config.COMPUTE_FLOW_CLASSIFIER or self.config.FLOW_BLEND > 0:
-                flow_logits = self.flow.classify(flow_trunk)
-                out["flow_cancer_logits"] = flow_logits
-            if self.config.FLOW_BLEND > 0 and flow_logits is not None:
-                # Ensemble the discriminative and generative(flow) paths in a single
-                # consistent space: average their softmax probabilities, then map back
-                # to logits via log(). A weighted average of two log-softmax vectors is
-                # not a normalized distribution and, mixed with raw-logit branches, was
-                # the primary source of the training collapse. cancer_logits stays a
-                # valid logit vector for the focal loss and for softmax below.
-                b = self.config.FLOW_BLEND
-                blended = (
-                    (1 - b) * F.softmax(cancer_logits, dim=1)
-                    + b * F.softmax(flow_logits, dim=1)
-                )
-                out["cancer_logits"] = torch.log(blended.clamp_min(1e-8))
+            flow_logits = self.flow.classify(flow_trunk)
+            out["flow_cancer_logits"] = flow_logits
+            # The flow runs in fp32; cast the (detached) density back to the trunk dtype
+            # so the concat below is valid under fp16 autocast.
+            flow_density = flow_logits.detach().to(trunk.dtype)
+        else:
+            # yolo_cnn (and flow-disabled ablations) get a zero density so the aux-head
+            # input dimensions match the flow variants exactly. It is never given a real
+            # density.
+            flow_density = torch.zeros(
+                trunk.size(0), self.config.NUM_CANCER,
+                dtype=trunk.dtype, device=trunk.device,
+            )
+        out["flow_density"] = flow_density
+
+        # Auxiliary heads consume concat([trunk, detached flow_density]).
+        aux_in = torch.cat([trunk, flow_density], dim=1)
+        out["severity_logits"] = self.severity_head(aux_in)
+        out["prognosis_logits"] = self.prognosis_head(aux_in)
+        out["bmp_logits"] = self.bmp_head(aux_in)
+        out["hema_logits"] = self.hema_head(aux_in)
 
         out["cancer_probs"] = F.softmax(out["cancer_logits"], dim=1)
         out["severity_probs"] = F.softmax(out["severity_logits"], dim=1)
         out["prognosis_probs"] = F.softmax(out["prognosis_logits"], dim=1)
+        out["bmp_probs"] = F.softmax(out["bmp_logits"], dim=1)
+        out["hema_probs"] = F.softmax(out["hema_logits"], dim=1)
         return out
 
     def forward_patient(self, images, bag_ids, condition=None, ablation_mode=None) -> Dict:

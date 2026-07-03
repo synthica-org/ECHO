@@ -683,6 +683,18 @@ def _clinical_claim_readiness(
     }
 
 
+def _label_independence_audit(splits: Dict[str, pd.DataFrame]) -> dict:
+    """Conditional-entropy leakage audit of the auxiliary labels vs cancer subtype,
+    computed over all available rows (train+val+test)."""
+    from .leakage_audit import audit_label_independence
+
+    frames = [df for df in splits.values() if df is not None and len(df)]
+    if not frames:
+        return {"n_rows": 0, "tasks": {}}
+    combined = pd.concat(frames, ignore_index=True)
+    return audit_label_independence(combined)
+
+
 def export_dataset_stats(splits: Dict[str, pd.DataFrame], config: Config) -> str:
     config.create_dirs()
     primary_splits = {
@@ -727,6 +739,7 @@ def export_dataset_stats(splits: Dict[str, pd.DataFrame], config: Config) -> str
             },
         },
         "clinical_claim_readiness": _clinical_claim_readiness(splits, config),
+        "label_independence_audit": _label_independence_audit(splits),
         "splits": {},
     }
     for name, df in splits.items():
