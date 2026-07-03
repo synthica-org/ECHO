@@ -2,7 +2,7 @@
 
 Single-cell hematology imaging pipeline: YOLO-style morphology branch, EfficientNet-B0,
 fusion stack (cross-attention, soft decision tree, prototype head), and a conditional
-invertible flow for forward classification and backward sampling.
+invertible flow for class-conditioned density modeling and backward sampling.
 
 Research code only — not a clinical device.
 
@@ -56,14 +56,17 @@ cancer head (`cnn_cancer`).
    - **PrototypeHead** — learned class centroids; logits = negative L2 distance (manual expand/subtract for MPS; `torch.cdist` backward breaks on Apple GPU).
 4. **Ensemble** — softmax blend of learnable weights default `[0.5, 0.25, 0.25]`.
 
-Reported cancer logits: logistic trunk, optionally mixed with ensemble (`FUSION_BLEND=0.25`)
-and flow Bayes term (`FLOW_BLEND=0.0` default). See `DiagnosticModel.forward`.
+Reported cancer logits: logistic trunk, optionally mixed with the fusion ensemble
+(`FUSION_BLEND=0.25`). The flow Bayes term is not consumed by the classifier
+(`FLOW_BLEND=0.0` default). See `DiagnosticModel.forward`.
 
 ### Conditional flow (`models.py`)
 
 Stack of affine coupling layers + feature-reversal permutations, conditioned on a learned
 disease-label embedding. Trained with negative log-likelihood (`FLOW_NLL_WEIGHT`). Exposes
 `forward`, `inverse`, `sample`, `log_prob`, and a Bayes classifier over classes.
+The shared trunk is detached before the flow, so the CINN trains as an inverse/density head
+without pushing gradients back into the classifier representation.
 
 Flow training starts after `NN_WARMUP_EPOCHS` (3); variants without a flow save checkpoints from
 epoch 1.
@@ -156,8 +159,6 @@ python run.py deep10-suite
 `deep10-suite` defaults to full train/validation splits, uncapped neural batches,
 uncapped fast-ML rows, pretrained backbones, and 224px images. It writes a unified
 `results_deep10/metrics/deep10_summary.csv` with neural, fast-ML, and throughput rows.
-Use `--quick-smoke` only for code-path validation; capped smoke runs are not accuracy
-claims and should not be compared against fully trained models.
 
 For the cohesive 50-epoch all-model run:
 
@@ -188,7 +189,7 @@ currently available public/local data this direct split covers Healthy and ALL o
 clinical claims require populating the trusted controlled cohort.
 `training-preflight` times real forward/backward optimizer steps on the current hardware
 and estimates full-epoch duration. Treat a failing preflight as evidence that the machine is
-not suitable for final full50 training, even if smoke tests run quickly.
+not suitable for final full50 training.
 
 Before using results in the paper, run:
 
@@ -238,7 +239,7 @@ python run.py paper-c7-gradcam \
 exports `results_c4/metrics/calibration_summary.csv` and
 `results_c4/plots/reliability_before_after.png`, plus the validation/eval logits used
 to fit and apply the temperature scaler. Both commands require a real checkpoint by
-default; `--allow-random-init` exists only for smoke testing.
+default; `--allow-random-init` exists only for local command debugging.
 
 For multi-seed rigor, train the full pipeline once per seed into `results_seed42/`
 through `results_seed46/`, then aggregate the completed runs:
@@ -258,7 +259,7 @@ Each seed run uses the full model trainer and writes `models/best_model.pth`,
 `metrics/probability_outputs.csv`, `metrics/per_class_metrics.csv`, and the normal
 training plots. The aggregation step writes `seed_summary.csv`, `bootstrap_ci.csv`,
 and `seed_stability_bars.png`. Batch caps such as `--max-train-batches` and
-`--max-val-batches` are smoke-test controls only; leave them at `0` for paper runs.
+`--max-val-batches` are debug controls only; leave them at `0` for paper runs.
 Likewise, keep `--bootstrap-resamples` at its default for paper metrics.
 To check whether every reviewer artifact is genuinely paper-ready, run:
 
@@ -302,7 +303,6 @@ classes; absent-class F1/recall is zero, not silently removed from the denominat
 | `paper-c7-gradcam` | `results_c7/metrics/gradcam_focus_regions.csv` | representative Grad-CAM grid and focus-region table |
 | `paper-category-c-audit` | `results_category_c/metrics/category_c_readiness_report.md` | C1-C7 artifact and real-checkpoint readiness gate |
 | `speed-test` | `results_speedtest/metrics/training_speed.json` | bounded real-data epoch timing |
-| `smoke` | `results_smoke/` | synthetic tensors, no download |
 | `experiment --sample 0.25` | `results_sample25/` | full pipeline comparison |
 
 ## Datasets
@@ -370,7 +370,6 @@ are present.
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-python run.py smoke
 python run.py train
 ```
 

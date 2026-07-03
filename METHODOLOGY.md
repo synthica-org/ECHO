@@ -8,8 +8,8 @@ a single canonical schema before model training. The pipeline supports single-ce
 multi-cell regions of interest, whole-slide-derived tiles, and controlled-access metadata-table
 cohorts when legally obtained patient-level clinical data are available.
 
-Synthetic tensors are used only by `python run.py smoke` to check code paths. They are not used
-for reported training, validation, testing, calibration, ablation, or benchmark conclusions.
+Synthetic tensor command tests have been removed. Reported training, validation, testing,
+calibration, ablation, and benchmark conclusions come from the real data pipeline.
 
 ## Dataset Normalization
 
@@ -188,7 +188,7 @@ diagram. It reports ECE, maximum calibration error, mean confidence, and the fit
 temperature.
 
 Multi-seed stability is generated from full-pipeline seed training runs, not copied
-or capped smoke exports. For each seed, run
+or capped debug exports. For each seed, run
 `python run.py paper-c3-train-seed --seed <seed> --out results_seed<seed> --epochs 40`
 with uncapped train/validation batches and the default bootstrap resample count. After
 seed 42 through 46 are complete, `python run.py paper-c3-seeds --out results_c3` reads

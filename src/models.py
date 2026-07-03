@@ -305,11 +305,15 @@ class DiagnosticModel(nn.Module):
 
         flow_enabled = self.use_flow and ablation_mode not in {"yolo_cnn_no_cinn", "cnn_only", "yolo_only"}
         if flow_enabled:
+            # Treat the CINN as a read-only inverse/density head over the learned
+            # representation. Its NLL objective should train the flow parameters,
+            # not reshape the shared CNN/fusion trunk away from the classifier.
+            flow_trunk = trunk.detach()
             if cancer_labels is not None:
-                out["flow_log_prob"] = self.flow.log_prob(trunk, cancer_labels)
+                out["flow_log_prob"] = self.flow.log_prob(flow_trunk, cancer_labels)
             flow_logits = None
             if self.config.COMPUTE_FLOW_CLASSIFIER or self.config.FLOW_BLEND > 0:
-                flow_logits = self.flow.classify(trunk)
+                flow_logits = self.flow.classify(flow_trunk)
                 out["flow_cancer_logits"] = flow_logits
             if self.config.FLOW_BLEND > 0 and flow_logits is not None:
                 # Ensemble the discriminative and generative(flow) paths in a single

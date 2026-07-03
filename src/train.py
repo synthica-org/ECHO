@@ -77,6 +77,7 @@ class Trainer:
         self.cell_type_loss = FocalLoss(config.NUM_CELL_TYPES, s, g)
 
         self.history = defaultdict(list)
+        self.cnn_weight_history = []
         self.best_val_score = -float("inf")
         self.patience_counter = 0
         self.overfit_counter = 0
@@ -414,6 +415,7 @@ class Trainer:
                 val_metrics["loss"],
             )
             self.history["overfit_score"].append(overfit_score)
+            self._record_cnn_weight_stats(epoch + 1)
 
             print(
                 f"Ep {epoch+1:3d}/{cfg.NUM_EPOCHS}{'' if include_flow else ' [warmup]'} "
@@ -472,6 +474,8 @@ class Trainer:
         if os.path.exists(best_path):
             self.base_model.load_state_dict(torch.load(best_path, map_location=self.device))
         self._save_speed_report(train_steps)
+        self._save_training_history()
+        self._save_cnn_weight_history()
         self.fit_embedded_ensemble(train_loader)
         return self.best_val_score
 
@@ -631,6 +635,61 @@ class Trainer:
         with open(path, "w", encoding="utf-8") as handle:
             json.dump(payload, handle, indent=2)
         print(f"wrote speed report to {path}")
+
+    def _record_cnn_weight_stats(self, epoch: int):
+        for name, param in self.base_model.named_parameters():
+            if param.ndim < 2 or not name.endswith("weight"):
+                continue
+            lower = name.lower()
+            is_cnn = (
+                "cnn." in lower
+                or "backbone" in lower
+                or "conv" in lower
+                or lower.startswith("morph.features")
+            )
+            if not is_cnn:
+                continue
+            values = param.detach().float().cpu()
+            self.cnn_weight_history.append(
+                {
+                    "epoch": int(epoch),
+                    "layer": name,
+                    "weight_mean": float(values.mean().item()),
+                    "weight_std": float(values.std(unbiased=False).item()),
+                    "n_weights": int(values.numel()),
+                }
+            )
+
+    def _save_training_history(self):
+        if not self.history:
+            return
+        cfg = self.config
+        n = max((len(v) for v in self.history.values()), default=0)
+        rows = []
+        for i in range(n):
+            row = {"epoch": i + 1, "model": getattr(self.base_model, "variant", "model")}
+            for key, values in self.history.items():
+                row[key] = values[i] if i < len(values) else None
+            rows.append(row)
+        os.makedirs(cfg.METRICS_DIR, exist_ok=True)
+        df = pd.DataFrame(rows)
+        csv_path = os.path.join(cfg.METRICS_DIR, "training_history.csv")
+        json_path = os.path.join(cfg.METRICS_DIR, "training_history.json")
+        df.to_csv(csv_path, index=False)
+        with open(json_path, "w", encoding="utf-8") as handle:
+            json.dump(rows, handle, indent=2, default=float)
+        print(f"wrote training history to {csv_path}")
+
+    def _save_cnn_weight_history(self):
+        cfg = self.config
+        os.makedirs(cfg.METRICS_DIR, exist_ok=True)
+        csv_path = os.path.join(cfg.METRICS_DIR, "cnn_weight_stats_by_epoch.csv")
+        json_path = os.path.join(cfg.METRICS_DIR, "cnn_weight_stats_by_epoch.json")
+        df = pd.DataFrame(self.cnn_weight_history)
+        df.to_csv(csv_path, index=False)
+        with open(json_path, "w", encoding="utf-8") as handle:
+            json.dump(df.to_dict(orient="records"), handle, indent=2, default=float)
+        print(f"wrote CNN weight stats to {csv_path}")
 
     def finalize(self, val_loader, test_loader):
         cfg = self.config

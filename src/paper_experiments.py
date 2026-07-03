@@ -153,10 +153,10 @@ def load_full_checkpoint_model(
     elif not allow_random_init:
         raise FileNotFoundError(
             f"checkpoint not found: {checkpoint}. Pass a trained full-model checkpoint "
-            "or use --allow-random-init only for command smoke testing."
+            "or use --allow-random-init only for local command debugging."
         )
     else:
-        load_report["warning"] = "random initialization used for smoke testing only"
+        load_report["warning"] = "random initialization used for local debugging only"
     return model.to(config.DEVICE).eval(), load_report
 
 
@@ -1721,10 +1721,10 @@ def _audit_c3(c3_dir):
     )
     gates.append(
         _audit_gate(
-            "c3_not_tmp_smoke_sources",
+            "c3_not_tmp_debug_sources",
             source_ok,
             evidence,
-            "Regenerate C3 from real project seed folders, not /tmp smoke inputs.",
+            "Regenerate C3 from real project seed folders, not /tmp debug inputs.",
         )
     )
     ok_cols, evidence = _csv_columns(

@@ -103,51 +103,20 @@ def _extract_image_features(path: str, image_size: int) -> List[float]:
     return features
 
 
-def _feature_cache_path(config: Config) -> str:
-    return os.path.join(
-        config.NORMALIZED_DATA_DIR,
-        f"fast_image_features_{int(config.FAST_FEATURE_IMAGE_SIZE)}.csv",
-    )
-
-
 def load_or_extract_image_features(df: pd.DataFrame, config: Config) -> pd.DataFrame:
-    os.makedirs(config.NORMALIZED_DATA_DIR, exist_ok=True)
-    cache_path = _feature_cache_path(config)
-    if os.path.exists(cache_path):
-        cache = pd.read_csv(cache_path)
-    else:
-        cache = pd.DataFrame(columns=["image_path"] + IMAGE_FEATURE_COLUMNS)
-
-    cache = cache.drop_duplicates("image_path")
-    for col in IMAGE_FEATURE_COLUMNS:
-        if col in cache.columns:
-            cache[col] = pd.to_numeric(cache[col], errors="coerce")
-    cached_paths = set(cache["image_path"].astype(str).tolist())
-    needed = pd.Series(df["image_path"].astype(str).unique())
-    missing = [path for path in needed.tolist() if path not in cached_paths]
-
-    if missing:
-        rows = []
-        for path in tqdm(missing, desc="fast image features", leave=False):
-            rows.append([path] + _extract_image_features(path, config.FAST_FEATURE_IMAGE_SIZE))
-        new_cache = pd.DataFrame(rows, columns=["image_path"] + IMAGE_FEATURE_COLUMNS)
-        for col in IMAGE_FEATURE_COLUMNS:
-            new_cache[col] = pd.to_numeric(new_cache[col], errors="coerce")
-        cache = pd.concat([cache, new_cache], ignore_index=True)
-        cache = cache.drop_duplicates("image_path", keep="last")
-        cache[IMAGE_FEATURE_COLUMNS] = cache[IMAGE_FEATURE_COLUMNS].fillna(0.0)
-        cache.to_csv(cache_path, index=False)
-        print(f"  cached {len(cache):,} image feature rows -> {cache_path}")
-
-    out = pd.DataFrame({"image_path": df["image_path"].astype(str)})
-    out = out.merge(cache, on="image_path", how="left")
-    out[IMAGE_FEATURE_COLUMNS] = (
-        out[IMAGE_FEATURE_COLUMNS]
-        .apply(pd.to_numeric, errors="coerce")
+    rows = []
+    for path in tqdm(
+        df["image_path"].astype(str).tolist(),
+        desc="fast image features",
+        leave=False,
+    ):
+        rows.append(_extract_image_features(path, config.FAST_FEATURE_IMAGE_SIZE))
+    out = pd.DataFrame(rows, columns=IMAGE_FEATURE_COLUMNS)
+    return (
+        out.apply(pd.to_numeric, errors="coerce")
         .fillna(0.0)
         .astype(np.float32)
     )
-    return out.drop(columns=["image_path"])
 
 
 def _condition_matrix(df: pd.DataFrame) -> pd.DataFrame:

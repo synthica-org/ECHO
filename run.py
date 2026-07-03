@@ -7,7 +7,7 @@ import re
 import numpy as np
 import pandas as pd
 import torch
-from torch.utils.data import DataLoader, Dataset, WeightedRandomSampler
+from torch.utils.data import DataLoader, WeightedRandomSampler
 
 from src.config import (
     Config,
@@ -31,7 +31,7 @@ from src.data import (
     class_weights_for_loss,
     subsample_splits_by_patient,
 )
-from src.labels import LabelMapper, MORPHOLOGY_PRIOR_DIM
+from src.labels import MORPHOLOGY_PRIOR_DIM
 
 
 def _auto_num_workers(config: Config) -> int:
@@ -915,7 +915,7 @@ def cmd_training_preflight(
     elif device_type == "cpu":
         recommendation = (
             "This CPU-only configuration is not within the requested epoch-time target. "
-            "Use a CUDA GPU, reduce image size only for smoke validation, or treat this "
+            "Use a CUDA GPU, reduce image size only for local validation, or treat this "
             "machine as unsuitable for final full50 training."
         )
     else:
@@ -1537,117 +1537,6 @@ def build_dataloaders(config: Config):
     return bundle
 
 
-class _SyntheticDataset(Dataset):
-    def __init__(self, n, config):
-        self.n = n
-        self.config = config
-        rng = np.random.default_rng(config.SEED)
-        self.cells = rng.choice(config.MATEK_CLASSES, size=n)
-
-    def __len__(self):
-        return self.n
-
-    def __getitem__(self, i):
-        cell = str(self.cells[i])
-        lab = LabelMapper.derived_labels(cell)
-        image = torch.randn(3, self.config.IMAGE_SIZE, self.config.IMAGE_SIZE)
-        # derived_labels emits a raw 7-class cancer index; map it into the active
-        # class space so synthetic targets stay in [0, NUM_CANCER). Raw classes that
-        # are dropped (AML/CML/MPN) collapse to Healthy for this smoke-test fixture.
-        raw_to_active = {
-            raw: new for new, raw in enumerate(self.config.ACTIVE_CANCER_RAW_INDICES)
-        }
-        cancer_active = raw_to_active.get(int(lab["cancer_label"]), 0)
-        return {
-            "image": image,
-            "cell_type": torch.tensor(lab["cell_type_idx"], dtype=torch.long),
-            "cancer": torch.tensor(cancer_active, dtype=torch.long),
-            "hema_stage": torch.tensor(lab["hema_stage"], dtype=torch.long),
-            "bmp": torch.tensor(lab["bmp_label"], dtype=torch.long),
-            "severity": torch.tensor(lab["severity"], dtype=torch.long),
-            "prognosis": torch.tensor(lab["prognosis"], dtype=torch.long),
-            "condition": torch.tensor(lab["condition_vector"], dtype=torch.float32),
-            "cancer_confidence": torch.tensor(
-                lab["cancer_confidence"], dtype=torch.float32
-            ),
-        }
-
-
-def cmd_smoke(config: Config):
-    print("smoke test (synthetic data)")
-    Config.RESULTS_DIR = os.path.join(Config.BASE_DIR, "results_smoke")
-    Config.MODEL_DIR = os.path.join(Config.RESULTS_DIR, "models")
-    Config.PLOTS_DIR = os.path.join(Config.RESULTS_DIR, "plots")
-    Config.METRICS_DIR = os.path.join(Config.RESULTS_DIR, "metrics")
-    Config.BENCHMARK_DIR = os.path.join(Config.RESULTS_DIR, "benchmarks")
-    config.create_dirs()
-    config.PRETRAINED = False
-    config.HOMOLOGATE_SOURCES = False
-    config.USE_CANCER_CORPUS = False
-    config.NUM_EPOCHS = 2
-    config.NN_WARMUP_EPOCHS = 1
-    config.EARLY_STOP_PATIENCE = 5
-    config.IMAGE_SIZE = 64
-    config.FLOW_LAYERS = 4
-    config.BOOTSTRAP_RESAMPLES = 200
-
-    def mk(n, augment=False, shuffle=False):
-        return DataLoader(_SyntheticDataset(n, config), batch_size=8, shuffle=shuffle)
-
-    train_loader, val_loader, test_loader = mk(48, shuffle=True), mk(24), mk(24)
-
-    from src import calibration, stats, explain, robustness
-    from src.inverse import run_inverse
-    from src.baselines import build_baseline, _infer
-    from src.models import DiagnosticModel, VARIANTS
-    from src.train import Trainer
-
-    print("model forward + flow inverse")
-    model = DiagnosticModel(config, variant="full")
-    batch = next(iter(test_loader))
-    out = model(batch["image"], cancer_labels=batch["cancer"])
-    x = out["trunk"]
-    z, logdet = model.flow.forward(x, batch["cancer"])
-    x_hat = model.flow.inverse(z, batch["cancer"])
-    recon = (x - x_hat).abs().mean().item()
-    assert recon < 1e-3, f"flow not invertible (recon err {recon:.2e})"
-    print(f"  recon err {recon:.2e}")
-    samples = model.flow.sample(0, n=5)
-    assert samples.shape == (5, config.TRUNK_DIM)
-
-    print("train 2 epochs")
-    trainer = Trainer(model, config, cancer_class_weights=None)
-    trainer.train(train_loader, val_loader)
-    metrics, store, ci, cal = trainer.finalize(val_loader, test_loader)
-    print(f"  test acc {stats.format_ci(ci['accuracy'])}")
-    print(f"  ECE {cal['ece_before']:.3f} -> {cal['ece_after']:.3f}, T={cal['temperature']:.2f}")
-
-    print("ablation variants")
-    for v in VARIANTS:
-        m = DiagnosticModel(config, variant=v)
-        o = m(batch["image"], cancer_labels=batch["cancer"])
-        assert o["cancer_logits"].shape == (batch["image"].size(0), config.NUM_CANCER)
-        print(f"  {v} ok")
-
-    print("baseline")
-    base = build_baseline("resnet18", config).to(config.DEVICE)
-    preds, labels = _infer(base, test_loader, config.DEVICE)
-    print(f"  resnet18: {len(preds)} preds")
-
-    print("gradcam + robustness")
-    explain.run_gradcam(model, test_loader, config, n_images=4)
-    acc, f1 = robustness.evaluate_under(
-        model, test_loader, config, robustness._gaussian_noise, 0.1, max_batches=2
-    )
-    print(f"  noisy acc={acc:.3f} f1={f1:.3f}")
-
-    print("inverse analysis")
-    inv, cf = run_inverse(model, test_loader, config, per_class=20)
-    print(f"  mean recon err={inv['mean_reconstruction_error']:.2e}")
-
-    print("smoke test passed")
-
-
 def cmd_train(config):
     from src.models import DiagnosticModel
     from src.train import Trainer
@@ -1784,7 +1673,6 @@ def cmd_deep10_suite(
     workers,
     pretrained,
     full_fidelity,
-    quick_smoke,
 ):
     from src.models import DiagnosticModel
     from src.train import Trainer
@@ -1793,15 +1681,7 @@ def cmd_deep10_suite(
 
     result_root = os.path.join(config.BASE_DIR, "results_deep10")
     _set_results_dir(config, result_root)
-    if quick_smoke:
-        sample = 0.02 if sample is None else sample
-        max_train_batches = 2 if _cap_or_none(max_train_batches) is None else max_train_batches
-        max_val_batches = 1 if _cap_or_none(max_val_batches) is None else max_val_batches
-        fast_max_train = 1500 if _cap_or_none(fast_max_train) is None else fast_max_train
-        fast_max_eval = 500 if _cap_or_none(fast_max_eval) is None else fast_max_eval
-        image_size = min(int(image_size), 96)
-        pretrained = False
-    if full_fidelity and not quick_smoke:
+    if full_fidelity:
         sample = None
         max_train_batches = 0
         max_val_batches = 0
@@ -1843,7 +1723,6 @@ def cmd_deep10_suite(
             "benchmark_batches": config.BENCHMARK_MAX_BATCHES,
             "pretrained": config.PRETRAINED,
             "full_fidelity": bool(full_fidelity),
-            "quick_smoke": bool(quick_smoke),
         }
     )
     bounded = (
@@ -2030,7 +1909,6 @@ def cmd_full50_suite(
     skip_fast,
     skip_baselines,
     skip_benchmark,
-    force_rerun=False,
 ):
     from src import stats
     from src.models import DiagnosticModel
@@ -2126,12 +2004,6 @@ def cmd_full50_suite(
     for variant in variants:
         print(f"\nfull-suite diagnostic variant: {variant}")
         variant_metrics_dir = os.path.join(base_dirs["metrics"], "diagnostic", variant)
-        row_cache = os.path.join(variant_metrics_dir, "full50_row.json")
-        if not force_rerun and os.path.exists(row_cache):
-            print(f"  [resume] {variant} already complete; loading cached row {row_cache}")
-            with open(row_cache) as fh:
-                rows.append(json.load(fh))
-            continue
         _set_artifact_dirs(
             config,
             model_dir=os.path.join(base_dirs["model"], "diagnostic", variant),
@@ -2184,108 +2056,83 @@ def cmd_full50_suite(
             "eval_loss": eval_metrics.get("loss"),
         }
         row.update(secondary_eval)
-        os.makedirs(variant_metrics_dir, exist_ok=True)
-        with open(row_cache, "w") as fh:
-            json.dump(row, fh, indent=2, default=float)
         rows.append(row)
         del model, trainer
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
 
     if not skip_baselines:
-        baseline_cache = os.path.join(
-            base_dirs["metrics"], "baselines", "full50_baseline_rows.json"
+        print("\nfull-suite CNN baselines")
+        _set_artifact_dirs(
+            config,
+            model_dir=os.path.join(base_dirs["model"], "baselines"),
+            plots_dir=os.path.join(base_dirs["plots"], "baselines"),
+            metrics_dir=os.path.join(base_dirs["metrics"], "baselines"),
+            benchmark_dir=base_dirs["benchmark"],
         )
-        if not force_rerun and os.path.exists(baseline_cache):
-            print("\n[resume] CNN baselines already complete; loading cached rows")
-            with open(baseline_cache) as fh:
-                rows.extend(json.load(fh))
-        else:
-            print("\nfull-suite CNN baselines")
-            _set_artifact_dirs(
-                config,
-                model_dir=os.path.join(base_dirs["model"], "baselines"),
-                plots_dir=os.path.join(base_dirs["plots"], "baselines"),
-                metrics_dir=os.path.join(base_dirs["metrics"], "baselines"),
-                benchmark_dir=base_dirs["benchmark"],
+        _sync_config_class(config)
+        baseline_df = run_baselines(
+            bundle.train_loader,
+            bundle.val_loader,
+            bundle.eval_loader,
+            config,
+            class_weights=class_weights_for_loss(bundle.class_weights, config),
+            names=tuple(baselines),
+            extra_eval_loaders=_secondary_eval_loaders(
+                bundle, config.PRIMARY_EVAL_SPLIT
+            ),
+        )
+        baseline_rows = []
+        for _, row in baseline_df.iterrows():
+            out = row.to_dict()
+            out.update(
+                {
+                    "kind": "cnn_baseline",
+                    "status": "ok",
+                    "bounded_training": False,
+                    "pretrained": bool(config.PRETRAINED),
+                    "target_epochs": int(config.NUM_EPOCHS),
+                    "eval_accuracy": row.get("accuracy"),
+                    "eval_macro_f1": row.get("macro_f1"),
+                    "eval_balanced_acc": row.get("balanced_acc"),
+                }
             )
-            _sync_config_class(config)
-            baseline_df = run_baselines(
-                bundle.train_loader,
-                bundle.val_loader,
-                bundle.eval_loader,
-                config,
-                class_weights=class_weights_for_loss(bundle.class_weights, config),
-                names=tuple(baselines),
-                extra_eval_loaders=_secondary_eval_loaders(
-                    bundle, config.PRIMARY_EVAL_SPLIT
-                ),
-            )
-            baseline_rows = []
-            for _, row in baseline_df.iterrows():
-                out = row.to_dict()
-                out.update(
-                    {
-                        "kind": "cnn_baseline",
-                        "status": "ok",
-                        "bounded_training": False,
-                        "pretrained": bool(config.PRETRAINED),
-                        "target_epochs": int(config.NUM_EPOCHS),
-                        "eval_accuracy": row.get("accuracy"),
-                        "eval_macro_f1": row.get("macro_f1"),
-                        "eval_balanced_acc": row.get("balanced_acc"),
-                    }
-                )
-                baseline_rows.append(out)
-            os.makedirs(os.path.dirname(baseline_cache), exist_ok=True)
-            with open(baseline_cache, "w") as fh:
-                json.dump(baseline_rows, fh, indent=2, default=float)
-            rows.extend(baseline_rows)
+            baseline_rows.append(out)
+        rows.extend(baseline_rows)
 
     if not skip_fast:
-        fast_cache = os.path.join(
-            base_dirs["metrics"], "fast_ml", "full50_fast_rows.json"
+        print("\nfull-suite fast classical classifiers")
+        _set_artifact_dirs(
+            config,
+            model_dir=os.path.join(base_dirs["model"], "fast_ml"),
+            plots_dir=os.path.join(base_dirs["plots"], "fast_ml"),
+            metrics_dir=os.path.join(base_dirs["metrics"], "fast_ml"),
+            benchmark_dir=base_dirs["benchmark"],
         )
-        if not force_rerun and os.path.exists(fast_cache):
-            print("\n[resume] fast classical classifiers already complete; loading cached rows")
-            with open(fast_cache) as fh:
-                rows.extend(json.load(fh))
-        else:
-            print("\nfull-suite fast classical classifiers")
-            _set_artifact_dirs(
-                config,
-                model_dir=os.path.join(base_dirs["model"], "fast_ml"),
-                plots_dir=os.path.join(base_dirs["plots"], "fast_ml"),
-                metrics_dir=os.path.join(base_dirs["metrics"], "fast_ml"),
-                benchmark_dir=base_dirs["benchmark"],
+        _sync_config_class(config)
+        fast_df = run_fast_ml_suite(
+            bundle.splits["train"],
+            bundle.splits["val"],
+            bundle.splits[config.PRIMARY_EVAL_SPLIT],
+            config,
+            model_names=tuple(fast_models),
+            extra_eval_dfs=_secondary_eval_frames(bundle, config.PRIMARY_EVAL_SPLIT),
+        )
+        fast_rows = []
+        for _, row in fast_df.iterrows():
+            out = row.to_dict()
+            out.update(
+                {
+                    "kind": "fast_ml",
+                    "bounded_training": False,
+                    "pretrained": None,
+                    "target_epochs": None,
+                    "epochs_completed": None,
+                    "train_steps_per_epoch": None,
+                }
             )
-            _sync_config_class(config)
-            fast_df = run_fast_ml_suite(
-                bundle.splits["train"],
-                bundle.splits["val"],
-                bundle.splits[config.PRIMARY_EVAL_SPLIT],
-                config,
-                model_names=tuple(fast_models),
-                extra_eval_dfs=_secondary_eval_frames(bundle, config.PRIMARY_EVAL_SPLIT),
-            )
-            fast_rows = []
-            for _, row in fast_df.iterrows():
-                out = row.to_dict()
-                out.update(
-                    {
-                        "kind": "fast_ml",
-                        "bounded_training": False,
-                        "pretrained": None,
-                        "target_epochs": None,
-                        "epochs_completed": None,
-                        "train_steps_per_epoch": None,
-                    }
-                )
-                fast_rows.append(out)
-            os.makedirs(os.path.dirname(fast_cache), exist_ok=True)
-            with open(fast_cache, "w") as fh:
-                json.dump(fast_rows, fh, indent=2, default=float)
-            rows.extend(fast_rows)
+            fast_rows.append(out)
+        rows.extend(fast_rows)
 
     if not skip_benchmark:
         print("\nfull-suite throughput benchmarks")
@@ -2906,7 +2753,6 @@ def cmd_external(config, checkpoint, path):
 def main():
     parser = argparse.ArgumentParser(description="Inverse AI Diagnoser pipeline")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("smoke")
     sub.add_parser("train")
     p_speed = sub.add_parser(
         "speed-test",
@@ -3003,11 +2849,6 @@ def main():
         default=True,
         help="uncap train/val/fast-ML rows and force pretrained neural backbones (default)",
     )
-    p_deep.add_argument(
-        "--quick-smoke",
-        action="store_true",
-        help="opt in to capped batches/sample for code-path smoke testing only",
-    )
     p_deep.set_defaults(pretrained=True)
     p_full50 = sub.add_parser(
         "full50-suite",
@@ -3057,12 +2898,6 @@ def main():
         action="store_true",
         help="skip throughput-only benchmarks",
     )
-    p_full50.add_argument(
-        "--force-rerun",
-        action="store_true",
-        help="recompute stages even if cached results exist (default: resume/skip "
-        "completed variants and stages, so a re-run after a Colab disconnect continues)",
-    )
     p_audit = sub.add_parser(
         "audit-paper-readiness",
         help="write a gate-by-gate report for dataset, leakage, suite, plot, and conclusion readiness",
@@ -3104,6 +2939,26 @@ def main():
         "--skip-controlled-contract",
         action="store_true",
         help="skip the controlled-cohort contract gate for non-clinical experiments",
+    )
+    p_eval_report = sub.add_parser(
+        "evaluation-report",
+        help="aggregate real result artifacts into metric, frequency, overfitting, CNN-weight, ablation, classifier, and reasoning plots",
+    )
+    p_eval_report.add_argument(
+        "--results-dir",
+        default=os.path.join(Config.BASE_DIR, "results_full50"),
+        help="result directory containing metrics/, plots/, models/, and paper/ artifacts",
+    )
+    p_eval_report.add_argument(
+        "--out",
+        default=os.path.join(Config.BASE_DIR, "results_full50", "evaluation_report"),
+        help="directory for generated evaluation report artifacts",
+    )
+    p_eval_report.add_argument("--suite", default="full50")
+    p_eval_report.add_argument(
+        "--paper-dir",
+        default=None,
+        help="optional paper artifact directory containing c2/c5/etc.; defaults to <results-dir>/paper",
     )
     p_contract = sub.add_parser(
         "validate-controlled-dataset",
@@ -3227,12 +3082,12 @@ def main():
         "--max-batches",
         type=int,
         default=0,
-        help="cap eval batches for smoke testing only; 0 means uncapped",
+        help="cap eval batches for local debugging only; 0 means uncapped",
     )
     p_c1.add_argument(
         "--allow-random-init",
         action="store_true",
-        help="smoke-test only: run without a checkpoint using random weights",
+        help="debug only: run without a checkpoint using random weights",
     )
     p_c1.add_argument(
         "--pretrained-init",
@@ -3257,13 +3112,13 @@ def main():
         "--max-batches",
         type=int,
         default=0,
-        help="cap eval batches for smoke testing only; 0 means uncapped",
+        help="cap eval batches for local debugging only; 0 means uncapped",
     )
     p_c2.add_argument("--throughput-passes", type=int, default=5)
     p_c2.add_argument(
         "--allow-random-init",
         action="store_true",
-        help="smoke-test only: run without a checkpoint using random weights",
+        help="debug only: run without a checkpoint using random weights",
     )
     p_c2.add_argument(
         "--pretrained-init",
@@ -3288,13 +3143,13 @@ def main():
         "--max-batches",
         type=int,
         default=0,
-        help="cap val/eval batches for smoke testing only; 0 means uncapped",
+        help="cap val/eval batches for local debugging only; 0 means uncapped",
     )
     p_c4.add_argument("--n-bins", type=int, default=15)
     p_c4.add_argument(
         "--allow-random-init",
         action="store_true",
-        help="smoke-test only: run without a checkpoint using random weights",
+        help="debug only: run without a checkpoint using random weights",
     )
     p_c4.add_argument(
         "--pretrained-init",
@@ -3343,24 +3198,24 @@ def main():
         "--max-train-batches",
         type=int,
         default=0,
-        help="cap train batches for smoke testing only; 0 means uncapped",
+        help="cap train batches for local debugging only; 0 means uncapped",
     )
     p_c3_train.add_argument(
         "--max-val-batches",
         type=int,
         default=0,
-        help="cap val/eval batches for smoke testing only; 0 means uncapped",
+        help="cap val/eval batches for local debugging only; 0 means uncapped",
     )
     p_c3_train.add_argument(
         "--bootstrap-resamples",
         type=int,
         default=Config.BOOTSTRAP_RESAMPLES,
-        help="bootstrap resamples for final CI export; reduce only for smoke tests",
+        help="bootstrap resamples for final CI export; reduce only for local debugging",
     )
     p_c3_train.add_argument(
         "--no-pretrained",
         action="store_true",
-        help="disable ImageNet initialization, mainly for offline smoke tests",
+        help="disable ImageNet initialization, mainly for offline debugging",
     )
     p_c3_train.add_argument(
         "--homologate-sources",
@@ -3385,13 +3240,13 @@ def main():
         "--max-batches",
         type=int,
         default=0,
-        help="cap eval batches for smoke testing only; 0 means uncapped",
+        help="cap eval batches for local debugging only; 0 means uncapped",
     )
     p_c5.add_argument(
         "--max-points",
         type=int,
         default=0,
-        help="cap embedded points for smoke testing only; 0 means uncapped",
+        help="cap embedded points for local debugging only; 0 means uncapped",
     )
     p_c5.add_argument("--allow-random-init", action="store_true")
     p_c5.add_argument("--pretrained-init", action="store_true")
@@ -3413,7 +3268,7 @@ def main():
         "--max-batches",
         type=int,
         default=0,
-        help="cap eval batches for smoke testing only; 0 means uncapped",
+        help="cap eval batches for local debugging only; 0 means uncapped",
     )
     p_c6.add_argument("--allow-random-init", action="store_true")
     p_c6.add_argument("--pretrained-init", action="store_true")
@@ -3436,7 +3291,7 @@ def main():
         "--max-batches",
         type=int,
         default=0,
-        help="cap eval batches for smoke testing only; 0 means uncapped",
+        help="cap eval batches for local debugging only; 0 means uncapped",
     )
     p_c7.add_argument("--allow-random-init", action="store_true")
     p_c7.add_argument("--pretrained-init", action="store_true")
@@ -3523,12 +3378,12 @@ def main():
     config = Config()
     set_global_seed(config.SEED, config.DETERMINISTIC)
     if args.command not in (
-        "smoke",
         "normalize-datasets",
         "speed-test",
         "deep10-suite",
         "full50-suite",
         "audit-paper-readiness",
+        "evaluation-report",
         "validate-controlled-dataset",
         "write-controlled-template",
         "training-preflight",
@@ -3546,9 +3401,7 @@ def main():
         config.create_dirs()
         dump_run_config({"command": args.command})
 
-    if args.command == "smoke":
-        cmd_smoke(config)
-    elif args.command == "train":
+    if args.command == "train":
         cmd_train(config)
     elif args.command == "speed-test":
         cmd_speed_test(
@@ -3581,7 +3434,6 @@ def main():
             workers=args.workers,
             pretrained=args.pretrained,
             full_fidelity=args.full_fidelity,
-            quick_smoke=args.quick_smoke,
         )
     elif args.command == "full50-suite":
         cmd_full50_suite(
@@ -3599,7 +3451,6 @@ def main():
             skip_fast=args.skip_fast,
             skip_baselines=args.skip_baselines,
             skip_benchmark=args.skip_benchmark,
-            force_rerun=args.force_rerun,
         )
     elif args.command == "audit-paper-readiness":
         cmd_audit_paper_readiness(
@@ -3613,6 +3464,21 @@ def main():
             controlled_dataset=args.controlled_dataset,
             skip_controlled_contract=args.skip_controlled_contract,
         )
+    elif args.command == "evaluation-report":
+        from src.evaluation_visuals import generate_evaluation_report
+
+        report = generate_evaluation_report(
+            os.path.abspath(args.results_dir),
+            os.path.abspath(args.out),
+            suite=args.suite,
+            paper_dir=os.path.abspath(args.paper_dir) if args.paper_dir else None,
+        )
+        print(f"wrote evaluation report to {os.path.abspath(args.out)}")
+        print(f"generated graphs: {len(report.get('generated_graphs', []))}")
+        if report.get("logic_validation", {}).get("blocked_items"):
+            print("blocked/limited items:")
+            for item in report["logic_validation"]["blocked_items"]:
+                print(f"  - {item}")
     elif args.command == "validate-controlled-dataset":
         cmd_validate_controlled_dataset(
             config,

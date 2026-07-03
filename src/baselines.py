@@ -1,5 +1,6 @@
 import os
 import time
+import json
 from collections import defaultdict
 
 import numpy as np
@@ -38,6 +39,50 @@ def build_baseline(name: str, config: Config) -> nn.Module:
     else:
         raise ValueError(f"unknown baseline architecture: {name}")
     return model
+
+
+def _cnn_weight_stats(model, epoch: int):
+    rows = []
+    for name, param in model.named_parameters():
+        if param.ndim < 2 or not name.endswith("weight"):
+            continue
+        lower = name.lower()
+        if not any(token in lower for token in ("conv", "features", "layer")):
+            continue
+        values = param.detach().float().cpu()
+        rows.append(
+            {
+                "epoch": int(epoch),
+                "layer": name,
+                "weight_mean": float(values.mean().item()),
+                "weight_std": float(values.std(unbiased=False).item()),
+                "n_weights": int(values.numel()),
+            }
+        )
+    return rows
+
+
+def _write_baseline_training_artifacts(config: Config, name: str, history):
+    out_dir = os.path.join(config.METRICS_DIR, "baseline_histories", name)
+    os.makedirs(out_dir, exist_ok=True)
+    weight_rows = history.pop("cnn_weight_stats", [])
+    n = max((len(v) for v in history.values()), default=0)
+    rows = []
+    for i in range(n):
+        row = {"epoch": i + 1, "model": name}
+        for key, values in history.items():
+            row[key] = values[i] if i < len(values) else None
+        rows.append(row)
+    hist_csv = os.path.join(out_dir, "training_history.csv")
+    hist_json = os.path.join(out_dir, "training_history.json")
+    pd.DataFrame(rows).to_csv(hist_csv, index=False)
+    with open(hist_json, "w", encoding="utf-8") as handle:
+        json.dump(rows, handle, indent=2, default=float)
+    weight_csv = os.path.join(out_dir, "cnn_weight_stats_by_epoch.csv")
+    weight_json = os.path.join(out_dir, "cnn_weight_stats_by_epoch.json")
+    pd.DataFrame(weight_rows).to_csv(weight_csv, index=False)
+    with open(weight_json, "w", encoding="utf-8") as handle:
+        json.dump(weight_rows, handle, indent=2, default=float)
 
 
 def _train_one(model, loader, val_loader, config, class_weights, tag):
@@ -157,6 +202,7 @@ def _train_one(model, loader, val_loader, config, class_weights, tag):
         history["val_balanced_acc"].append(val_bal)
         history["overfit_score"].append(overfit_score)
         history["epoch_seconds"].append(epoch_seconds)
+        history["cnn_weight_stats"].extend(_cnn_weight_stats(model, epoch + 1))
         print(
             f"  {tag} ep{epoch+1}/{config.NUM_EPOCHS} "
             f"train acc={train_acc:.4f} val acc={val_acc:.4f} "
@@ -255,6 +301,7 @@ def run_baselines(
         model, history = _train_one(
             model, train_loader, val_loader, config, class_weights, name
         )
+        _write_baseline_training_artifacts(config, name, history)
         preds, labels = _infer(model, test_loader, config.DEVICE)
         ci = stats.metrics_with_ci(
             labels, preds, config.BOOTSTRAP_RESAMPLES, config.CI_ALPHA, config.SEED

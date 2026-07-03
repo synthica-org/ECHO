@@ -1,7 +1,6 @@
 import os
 import re
 import json
-import hashlib
 from collections import Counter
 from typing import Dict, List, Optional, Tuple
 
@@ -269,6 +268,12 @@ def scope_to_active_cancer_classes(df: pd.DataFrame, config: Config) -> pd.DataF
     if "cancer_label" not in df.columns or not len(df):
         return df
     keep = [int(i) for i in config.ACTIVE_CANCER_RAW_INDICES]
+    expected = [config.RAW_CANCER_CLASSES[i] for i in keep]
+    if list(config.CANCER_CLASSES) != expected:
+        raise ValueError(
+            "CANCER_CLASSES must match ACTIVE_CANCER_RAW_INDICES order: "
+            f"expected {expected}, got {config.CANCER_CLASSES}"
+        )
     raw_to_active = {raw: new for new, raw in enumerate(keep)}
     before = len(df)
     df = df[df["cancer_label"].astype(int).isin(keep)].copy()
@@ -518,12 +523,15 @@ def _build_patient_balanced_eval(
 
     max_images = getattr(config, "BALANCED_EVAL_MAX_IMAGES_PER_PATIENT", 1)
     max_images = None if max_images is None else max(1, int(max_images))
+    min_images = int(getattr(config, "MIN_EVAL_PER_CLASS", 1))
+    warnings = []
 
     parts = []
     for c in present:
         pool = patient_df.loc[patient_df["cancer_label"] == c, "patient_id"].tolist()
         take_patients = min(per_class, len(pool))
         chosen = rng.choice(pool, size=take_patients, replace=False).tolist()
+        class_parts = []
         for patient_id in chosen:
             rows = test_df[
                 (test_df["patient_id"] == patient_id) & (test_df["cancer_label"] == c)
@@ -535,7 +543,33 @@ def _build_patient_balanced_eval(
                     n=max_images,
                     random_state=int(rng.integers(0, 2**31 - 1)),
                 )
-            parts.append(rows)
+            class_parts.append(rows)
+
+        class_eval = (
+            pd.concat(class_parts, ignore_index=True)
+            if class_parts
+            else test_df.iloc[[]].copy()
+        )
+        if len(class_eval) < min_images:
+            all_class_rows = test_df[test_df["cancer_label"] == c]
+            class_name = Config.CANCER_CLASSES[int(c)]
+            if len(all_class_rows) > len(class_eval):
+                take = min(len(all_class_rows), min_images)
+                class_eval = all_class_rows.sample(
+                    n=take,
+                    random_state=int(rng.integers(0, 2**31 - 1)),
+                )
+                warnings.append(
+                    f"{class_name}: patient-balanced eval yielded {len(class_parts)} "
+                    f"patients/groups and fewer than {min_images} images; fell back "
+                    f"to image-level sampling with {len(class_eval)} test images."
+                )
+            if len(class_eval) < min_images:
+                warnings.append(
+                    f"{class_name}: only {len(class_eval)} test images available, "
+                    f"below MIN_EVAL_PER_CLASS={min_images}; metrics remain underpowered."
+                )
+        parts.append(class_eval)
 
     balanced = pd.concat(parts, ignore_index=True) if parts else test_df.iloc[[]].copy()
     missing = [
@@ -554,6 +588,10 @@ def _build_patient_balanced_eval(
     print(f"  eval image counts: {image_counts}")
     if missing:
         print(f"  missing from balanced eval: {missing}")
+    if warnings:
+        balanced.attrs["balanced_eval_warnings"] = warnings
+        for warning in warnings:
+            print(f"  warning: {warning}")
     return balanced.sample(frac=1, random_state=seed).reset_index(drop=True)
 
 
@@ -663,6 +701,7 @@ def export_dataset_stats(splits: Dict[str, pd.DataFrame], config: Config) -> str
             "max_patients_per_class": getattr(
                 config, "BALANCED_EVAL_MAX_PATIENTS_PER_CLASS", None
             ),
+            "min_images_per_class": getattr(config, "MIN_EVAL_PER_CLASS", None),
         },
         "label_provenance_policy": {
             "direct_diagnosis_label_sources": getattr(
@@ -710,6 +749,10 @@ def export_dataset_stats(splits: Dict[str, pd.DataFrame], config: Config) -> str
                 k: int(v) for k, v in df["source"].value_counts().to_dict().items()
             },
         }
+        if getattr(df, "attrs", None) and df.attrs.get("balanced_eval_warnings"):
+            stats["splits"][name]["warnings"] = list(
+                df.attrs["balanced_eval_warnings"]
+            )
         if "label_source" in df.columns:
             stats["splits"][name]["label_source_counts"] = {
                 k: int(v)
@@ -767,34 +810,6 @@ class CellDataset(Dataset):
                     transforms.Normalize(IMAGENET_MEAN, IMAGENET_STD),
                 ]
             )
-        self._cache_dir = self._init_cache_dir()
-
-    def _init_cache_dir(self) -> Optional[str]:
-        if not getattr(self.config, "USE_IMAGE_CACHE", False):
-            return None
-        base = getattr(self.config, "IMAGE_CACHE_DIR", None) or os.path.join(
-            self.config.BASE_DIR, ".image_cache"
-        )
-        if self.homologator is not None:
-            homolog = json.dumps(
-                {
-                    "ref_mean": list(np.asarray(self.homologator.ref_mean).tolist()),
-                    "ref_std": list(np.asarray(self.homologator.ref_std).tolist()),
-                    "stats": self.homologator.stats,
-                },
-                sort_keys=True,
-            )
-            homolog_sig = hashlib.md5(homolog.encode()).hexdigest()[:10]
-        else:
-            homolog_sig = "raw"
-        signature = f"sz{self.config.IMAGE_SIZE}_{'aug' if self.augment else 'plain'}_{homolog_sig}"
-        cache_dir = os.path.join(base, signature)
-        try:
-            os.makedirs(cache_dir, exist_ok=True)
-            return cache_dir
-        except Exception:
-            return None
-
     def _prefix_image(self, row):
         try:
             image = Image.open(row["image_path"]).convert("RGB")
@@ -806,31 +821,12 @@ class CellDataset(Dataset):
             image = Image.fromarray((np.clip(arr, 0.0, 1.0) * 255).astype(np.uint8))
         return self.prefix(image)
 
-    def _load_prefix(self, row):
-        if self._cache_dir is None:
-            return self._prefix_image(row)
-        key = hashlib.md5(str(row["image_path"]).encode()).hexdigest()
-        cache_path = os.path.join(self._cache_dir, f"{key}.png")
-        try:
-            if os.path.exists(cache_path):
-                return Image.open(cache_path).convert("RGB")
-        except Exception:
-            pass
-        image = self._prefix_image(row)
-        try:
-            tmp = cache_path + f".{os.getpid()}.tmp"
-            image.save(tmp, format="PNG", compress_level=1)
-            os.replace(tmp, cache_path)
-        except Exception:
-            pass
-        return image
-
     def __len__(self):
         return len(self.df)
 
     def __getitem__(self, index):
         row = self.df.iloc[index]
-        image = self.post(self._load_prefix(row))
+        image = self.post(self._prefix_image(row))
         label_source = str(row.get("label_source", "")).lower()
         aux_weight = 1.0
         if self.config.AUXILIARY_LOSS_REQUIRES_MORPHOLOGY_LABELS:
