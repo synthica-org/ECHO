@@ -1159,6 +1159,17 @@ def run_c5_latent_space(
     sep = _latent_separation_table(latents, labels, config)
     sep_path = os.path.join(config.METRICS_DIR, "latent_separation.csv")
     sep.to_csv(sep_path, index=False)
+    # Label-free control: the flow latents z = f(trunk, y_true) are conditioned on the
+    # ground-truth label, so their silhouette is an upper bound that partly reflects the
+    # conditioning, not emergent structure. The trunk embeddings carry no label
+    # conditioning, so silhouette(trunk) is the honest baseline. Reporting both lets a
+    # reader see how much separation is intrinsic to the encoder (trunk) versus induced by
+    # conditioning the flow on the label (latent minus trunk).
+    trunk_sep = _latent_separation_table(trunks, labels, config)
+    trunk_sep_path = os.path.join(config.METRICS_DIR, "trunk_separation_control.csv")
+    trunk_sep.to_csv(trunk_sep_path, index=False)
+    latent_global = float(sep["global_silhouette_score"].iloc[0]) if len(sep) else 0.0
+    trunk_global = float(trunk_sep["global_silhouette_score"].iloc[0]) if len(trunk_sep) else 0.0
     code_path = os.path.join(config.METRICS_DIR, "latent_codes.csv")
     code_df = pd.DataFrame(latents, columns=[f"z_{i:03d}" for i in range(latents.shape[1])])
     code_df["true_label"] = labels
@@ -1166,13 +1177,23 @@ def run_c5_latent_space(
     report = {
         "experiment": "C5 backward inference latent-space demonstration",
         "checkpoint": load_report,
+        "random_init": bool(allow_random_init),
         "max_batches": max_batches,
         "max_points": max_points,
         "embedding_2": umap_name,
+        "label_conditioning_note": (
+            "Latent codes are z = flow.forward(trunk, y_true), conditioned on the true "
+            "label; global silhouette is therefore label-conditional. Compare against the "
+            "label-free trunk control."
+        ),
+        "global_silhouette_latent": latent_global,
+        "global_silhouette_trunk_control": trunk_global,
+        "silhouette_gap_latent_minus_trunk": latent_global - trunk_global,
         "outputs": {
             "latent_space_tsne": tsne_path,
             "latent_space_umap": umap_path,
             "latent_separation": sep_path,
+            "trunk_separation_control": trunk_sep_path,
             "latent_codes": code_path,
         },
     }

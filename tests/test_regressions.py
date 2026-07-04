@@ -117,3 +117,78 @@ def test_trainer_disables_cuda_only_modes_on_non_cuda_device():
 
     assert trainer.use_amp is False
     assert trainer.channels_last is False
+
+
+def _tiny_flow_config():
+    cfg = _config()
+    cfg.IMAGE_SIZE = 32
+    cfg.CNN_FEATURE_DIM = 16
+    cfg.MORPH_DIM = 16
+    cfg.TRUNK_DIM = 16
+    cfg.HEAD_HIDDEN = [16]
+    cfg.FLOW_LAYERS = 2
+    cfg.FLOW_HIDDEN = 16
+    cfg.LABEL_EMBED_DIM = 8
+    cfg.FLOW_BLEND = 0.0
+    return cfg
+
+
+def test_latent_codes_depend_on_conditioning_label():
+    # The C5 silhouette is measured on z = flow.forward(trunk, y_true). The coupling layers
+    # zero-initialize to the identity, so an untrained flow ignores the label (z == trunk);
+    # once trained the couplings become non-identity and route the label through _cond(y)
+    # into every layer. We simulate the trained state by giving the couplings non-zero
+    # output weights, then show the same trunk conditioned on the true vs a shuffled label
+    # yields different codes -- the mechanism behind the label-conditional silhouette
+    # (FEEDBACK.md M2). The honest, label-free control is silhouette(trunk).
+    cfg = _tiny_flow_config()
+    model = DiagnosticModel(cfg, variant="cnn_cinn")
+    model.eval()
+    torch.manual_seed(0)
+    with torch.no_grad():
+        for coupling in model.flow.couplings:
+            coupling.net[-1].weight.normal_(0.0, 0.5)
+            coupling.net[-1].bias.normal_(0.0, 0.5)
+    images = torch.randn(6, 3, cfg.IMAGE_SIZE, cfg.IMAGE_SIZE)
+    y = torch.tensor([0, 1, 2, 0, 1, 2], dtype=torch.long)
+    y_shuffled = torch.tensor([2, 0, 1, 1, 2, 0], dtype=torch.long)
+    with torch.no_grad():
+        trunk = model(images)["trunk"]
+        z_true, _ = model.flow.forward(trunk, y)
+        z_shuffled, _ = model.flow.forward(trunk, y_shuffled)
+    assert not torch.allclose(z_true, z_shuffled, atol=1e-4)
+
+
+def test_cancer_logits_invariant_to_flow_presence():
+    # FEEDBACK.md M1: with FLOW_BLEND asserted to 0, the CINN cannot change the subtype
+    # decision, so the four-way ablation's forward numbers are a by-construction property.
+    # The forward cancer logits must be identical whether the flow is enabled or bypassed.
+    cfg = _tiny_flow_config()
+    model = DiagnosticModel(cfg, variant="full")
+    model.eval()
+    images = torch.randn(4, 3, cfg.IMAGE_SIZE, cfg.IMAGE_SIZE)
+    with torch.no_grad():
+        full = model(images, ablation_mode="full")["cancer_logits"]
+        no_flow = model(images, ablation_mode="yolo_cnn_no_cinn")["cancer_logits"]
+    assert torch.allclose(full, no_flow, atol=1e-6)
+
+
+def test_leakage_audit_flags_subtype_derived_labels():
+    # FEEDBACK.md: severity/prognosis are deterministic functions of subtype and must be
+    # flagged derived-from-subtype; a column that varies within subtype must not be.
+    from src.leakage_audit import audit_label_independence
+
+    idx = list(range(60))
+    df = pd.DataFrame(
+        {
+            "cancer_label": [i % 3 for i in idx],
+            "severity": [i % 3 for i in idx],       # deterministic function of subtype
+            "prognosis": [i % 3 for i in idx],      # deterministic function of subtype
+            "hema_stage": [(i * 7) % 5 for i in idx],  # varies within each subtype
+            "bmp_label": [(i * 3) % 4 for i in idx],
+        }
+    )
+    audit = audit_label_independence(df)
+    assert audit["tasks"]["severity"]["derived_from_subtype"] is True
+    assert audit["tasks"]["prognosis"]["derived_from_subtype"] is True
+    assert audit["tasks"]["hema_stage"]["derived_from_subtype"] is False
