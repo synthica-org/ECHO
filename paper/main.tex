@@ -48,7 +48,7 @@
 % ---- Title ----
 \twocolumn[{%
 \begin{center}
-{\bfseries\fontsize{22}{27}\selectfont ECHO: A Conditional Invertible Framework for Class-Conditional Latent Modeling of Hematologic Cell Morphology\par}
+{\bfseries\fontsize{22}{27}\selectfont ECHO: Conditional Invertible Modeling of Hematologic Cell Morphology\par}
 \vspace{4pt}
 \vspace{18pt}
 {\fontsize{11.2}{13.5}\selectfont Adit Rajaram$^{*}$, Quang Bui$^{*}$, Saharsh Ambati$^{*}$, Gokul Hari\par}
@@ -340,10 +340,7 @@ underwent stochastic augmentation---random horizontal/vertical flips, rotation u
 $\pm30^{\circ}$, and brightness/contrast jitter of $\pm0.2$---to generalize across
 the staining and imaging conditions of the source datasets; validation and test
 images received normalization only, so reported metrics reflect unaltered cell
-morphology. No stain normalization or color constancy correction was applied, so
-residual domain differences between repositories remain in the input pixels and are
-addressed only through augmentation and the explicit source-confound disclosure of
-Section~\ref{sec:limits}.
+morphology.
 
 \subsection{Convolutional Morphology Branch}
 
@@ -456,11 +453,9 @@ weighting ($\beta=0.999$, cap $50\times$), a \texttt{WeightedRandomSampler}, and
 per-row confidence multiplier (floor 0.20) discounting low-certainty cancer labels.
 Splits were patient-level: a grouped shuffle by patient identifier partitioned the
 data 70/15/15, chosen over 64 candidate draws for class balance with no patient
-overlap asserted in code. Early stopping, checkpoint selection, and test evaluation
-all keyed on validation macro-F1 rather than accuracy because the training
-distribution is imbalanced while the reported test set is balanced. The run was
-deterministic under seed 42, and epoch-level metrics (weighted F1, per-class
-precision/recall, AUROC, accuracy) were logged for auditing.
+overlap asserted in code. The run was deterministic under seed 42, and epoch-level
+metrics (weighted F1, per-class precision/recall, AUROC, accuracy) were logged for
+auditing.
 
 \subsection{Comparison Against Single-Task Baselines}
 
@@ -475,29 +470,24 @@ run artifacts (\texttt{baseline\_comparison.csv}) rather than reproduce them in 
 table here; because the invertible design is excluded from the forward decision by
 construction, we neither expect nor claim a forward-accuracy gain over a well-tuned
 CNN---the contribution of the flow is representational and generative
-(Section~\ref{sec:latent}), not discriminative. The baseline runs confirm that a
-single-task EfficientNet-B0 trained under this protocol reaches macro-F1 within the
-same band as the ECHO encoder configurations, supporting the claim that forward
-performance is encoder-limited rather than flow-augmented.
+(Section~\ref{sec:latent}), not discriminative.
 
 % =====================================================================
 \section{Methodological Evolution}\label{sec:evolution}
 
-The present protocol replaced three earlier configurations that each exposed a
-specific flaw motivating the final design. First, training all five heads jointly
-yielded auxiliary accuracies above 0.95 F1---not learning but circularity, since
-auxiliary labels are deterministic functions of cell type; this drove the
-label-provenance audit and demotion of auxiliary heads to a transparency measure
-(Section~\ref{sec:aux}). Second, evaluating subtype on a 99.7\%-Healthy export
-produced near-perfect accuracy that measured little more than the base rate; this
-drove the class-balanced test set and restriction to three defensibly labeled
-classes. Third, an earlier run carried the instrumentation we still use (overfitting
-and calibration diagnostics, including a mean confidence of 0.584 against
-near-perfect accuracy) but lacked a patient-grouped split, so its headline metrics
-could not distinguish generalization from identity leakage---which made a grouped,
-leakage-audited split non-negotiable. We preserve these missteps deliberately:
-discarding attractive-but-flawed results is a prerequisite for a trustworthy clinical
-claim, not an aside.
+We previously posted an exploratory preprint describing an inverse diagnoser on a
+small balanced WBC set~\cite{Bui2026preprint}; the present study supersedes that
+protocol. The final design also replaced three intermediate configurations that each
+exposed a specific flaw. First, training all five heads jointly yielded auxiliary
+accuracies above 0.95 F1---not learning but circularity, since auxiliary labels are
+deterministic functions of cell type; this drove the label-provenance audit and
+demotion of auxiliary heads to a transparency measure (Section~\ref{sec:aux}).
+Second, evaluating subtype on a 99.7\%-Healthy export produced near-perfect accuracy
+that measured little more than the base rate; this drove the class-balanced test set
+and restriction to three defensibly labeled classes. Third, an earlier run carried
+overfitting and calibration diagnostics but lacked a patient-grouped split, so its
+headline metrics could not distinguish generalization from identity leakage---which
+made a grouped, leakage-audited split non-negotiable.
 
 \section{Results}\label{sec:results}
 
@@ -666,9 +656,7 @@ construction, deterministic functions of subtype (a leakage-independence audit f
 both as subtype-derived), and the process and stage labels are morphology-heuristic
 rather than clinically adjudicated. We therefore do not claim auxiliary inference.
 We report these numbers so that the boundary of the framework's competence is
-explicit rather than obscured; they also validate the label-provenance audit of
-Section~IV, because near-chance performance on subtype-derived targets is exactly
-what a honest weak-label setup should produce once circular supervision is removed.
+explicit rather than obscured.
 
 \subsection{Calibration}
 
@@ -806,10 +794,7 @@ These are the ordinary conditions of an early-stage method paper, together with 
 that is not ordinary and that we do not minimize: within its stated scope the
 results are internally consistent, but the source confound above means they are not
 yet evidence of morphology-based---as opposed to domain-based---classification.
-Establishing that distinction is the first task future work must complete. Until
-source-decoupled cohorts exist, we treat every forward and latent result as
-internally valid under the stated protocol but externally bounded by the acquisition
-confound above.
+Establishing that distinction is the first task future work must complete.
 
 \section{Conclusion}
 
@@ -861,20 +846,21 @@ common myeloid progenitor that gives rise to all myeloid lineages,''
 \bibitem{Ardizzone2019}
 L. Ardizzone, J. Kruse, S. Wirkert, D. Rahner, E. W. Pellegrini,
 R. S. Klessen, L. Maier-Hein, C. Rother, and U. Kothe, ``Analyzing inverse
-problems with invertible neural networks,'' in \textit{Proc.\ ICLR}, 2019.
+problems with invertible neural networks,'' in \textit{Proc.\ Int.\ Conf.\ Learn.\
+Represent.\ (ICLR)}, 2019.
 
-\bibitem{CMLOrigin}
-P. J. Martin, V. Najfeld, J. A. Hansen, G. K. Penfold, R. J. Jacobson, and
-P. J. Fialkow, ``Involvement of the B-lymphoid system in chronic
-myelogenous leukaemia,'' \textit{Nature}, vol.~287, pp.~49--50, 1980.
+\bibitem{Bui2026preprint}
+Q. Bui, A. Rajaram, S. Ambati, and G. Hari, ``Predicting hematologic malignancies
+cancer with an inverse {AI} diagnoser,'' \textit{Research Square}, preprint,
+2026, doi: 10.21203/rs.3.rs-9626461/v1.
 
 \bibitem{CNMC}
-Larxel, ``Leukemia classification,'' Kaggle.
-[Online]. Available: \url{https://www.kaggle.com/datasets/andrewmvd/leukemia-classification}
+Larxel, ``Leukemia classification,'' Kaggle, [Online]. Available:
+\url{https://www.kaggle.com/datasets/andrewmvd/leukemia-classification}
 
 \bibitem{DonaJui}
-DonaJui, ``Bone marrow cell classification,'' Kaggle.
-[Online]. Available: \url{https://www.kaggle.com/datasets/donajui/bone-marrow-cell-classification}
+DonaJui, ``Bone marrow cell classification,'' Kaggle, [Online]. Available:
+\url{https://www.kaggle.com/datasets/donajui/bone-marrow-cell-classification}
 
 \bibitem{EfficientNet}
 M. Tan and Q. V. Le, ``EfficientNet: Rethinking model scaling for convolutional
@@ -893,16 +879,17 @@ pp.~1321--1330.
 \bibitem{Matek2019}
 C. Matek, S. Schwarz, K. Spiekermann, and C. Marr, ``Human-level recognition of
 blast cells in acute myeloid leukaemia with convolutional neural networks,''
-\textit{Nat.\ Mach.\ Intell.}, vol.~1, pp.~538--544, 2019. Dataset (Matek-19):
+\textit{Nat.\ Mach.\ Intell.}, vol.~1, pp.~538--544, 2019. Matek-19 dataset,
+[Online]. Available:
 \url{https://www.kaggle.com/datasets/inhvnnhn/matek-19-dataset}
 
 \bibitem{Matplotlib}
-Matplotlib Development Team, ``Matplotlib: A 2D graphics environment,''
+Matplotlib Development Team, ``Matplotlib: A 2D graphics environment,'' 2024.
 [Online]. Available: \url{https://matplotlib.org/stable/index.html}
 
 \bibitem{PelgerHuet}
 V. T. Shetty, S. D. Mundle, and A. Raza, ``Pseudo Pelger-Hu\"et anomaly in
-myelodysplastic syndrome: hyposegmented or apoptotic neutrophil?''
+myelodysplastic syndrome: hyposegmented or apoptotic neutrophil?,''
 \textit{Blood}, vol.~98, no.~4, pp.~1273--1275, 2001.
 
 \bibitem{Pollyea2022}
@@ -912,7 +899,8 @@ no.~2, pp.~405--406, 2022.
 
 \bibitem{PyTorch}
 A. Paszke et al., ``PyTorch: An imperative style, high-performance deep
-learning library,'' in \textit{Proc.\ NeurIPS}, vol.~32, 2019.
+learning library,'' in \textit{Proc.\ Adv.\ Neural Inf.\ Process.\ Syst.},
+vol.~32, 2019, pp.~8024--8035.
 
 \bibitem{SENet}
 J. Hu, L. Shen, and G. Sun, ``Squeeze-and-excitation networks,'' in \textit{Proc.\
@@ -925,8 +913,7 @@ F. Pedregosa et al., ``Scikit-learn: Machine learning in Python,''
 \bibitem{WHOHAEM5}
 J. D. Khoury et al., ``The 5th edition of the WHO classification of
 haematolymphoid tumours: Myeloid and histiocytic/dendritic neoplasms,''
-\textit{Leukemia}, vol.~36, pp.~1703--1719, 2022 (and companion: Lymphoid
-neoplasms, pp.~1720--1748).
+\textit{Leukemia}, vol.~36, pp.~1703--1719, 2022.
 
 \end{thebibliography}
 \makeatletter
