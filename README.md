@@ -1,419 +1,390 @@
-# Inverse AI Diagnoser
+<div align="center">
 
-Single-cell hematology imaging pipeline: YOLO-style morphology branch, EfficientNet-B0,
-fusion stack (cross-attention, soft decision tree, prototype head), and a conditional
-invertible flow for class-conditioned density modeling and backward sampling.
+# ECHO
 
-Research code only — not a clinical device.
+**Evaluating Cellular Hematopoiesis Origins**
 
-## Labels
+A research pipeline for class-conditional modeling of single-cell hematology morphology using a hybrid convolutional encoder and conditional invertible neural network (CINN).
 
-Public datasets ship **cell type** annotations. Cancer, severity, prognosis, and bone-marrow
-process targets are **deterministic maps from cell type** in `src/labels.py` (WHO-informed
-morphology priors). They are not confirmed diagnoses.
+[![Python 3.10+](https://img.shields.io/badge/python-3.10+-3776AB?logo=python&logoColor=white)](requirements.txt)
+[![PyTorch](https://img.shields.io/badge/PyTorch-2.1+-EE4C2C?logo=pytorch&logoColor=white)](requirements.txt)
+[![Research code](https://img.shields.io/badge/status-research%20code-blue)](#disclaimer)
 
-The 25-dim `condition_vector` in `labels.py` is a synthetic morphology prior used **only**
-by the generative flow. It is never fed to the cancer classifier (that was the old leakage bug).
+[Quick Start](#quick-start) · [Architecture](#architecture) · [Datasets](#datasets) · [Commands](#commands) · [Documentation](#documentation) · [Citation](#citation)
 
-Direct diagnosis labels exist for **ALL** and **Healthy** via the C-NMC corpus; other cancer
-classes come from Matek/bone-marrow morphology mapping. See `dataset_stats.json` after any run
-for per-split class counts.
+</div>
 
-Diagnosis-only rows use proxy cell types only to satisfy the canonical row schema; those proxy
-targets are masked out of auxiliary morphology losses during training.
+---
+
+> **Disclaimer:** ECHO is **research software only**. It is not a medical device and must not be used for clinical diagnosis, triage, or treatment decisions.
+
+ECHO couples a lightweight morphology branch and EfficientNet-B0 encoder with a **CINN that is architecturally isolated from the forward classifier**. The invertible core provides class-conditional density modeling, exact inverse maps, and backward sampling—not a boost to headline classification accuracy.
+
+The current codebase supersedes our earlier exploratory [Research Square preprint](https://doi.org/10.21203/rs.3.rs-9626461/v1) with patient-grouped splits, leakage audits, narrowed evaluation scope, and conservative reporting.
+
+---
+
+## Table of contents
+
+- [Features](#features)
+- [Architecture](#architecture)
+- [Quick start](#quick-start)
+- [Datasets](#datasets)
+- [Commands](#commands)
+- [Evaluation & outputs](#evaluation--outputs)
+- [Project structure](#project-structure)
+- [Labels & leakage control](#labels--leakage-control)
+- [Documentation](#documentation)
+- [Limitations](#limitations)
+- [Citation](#citation)
+- [Authors](#authors)
+
+---
+
+## Features
+
+| | |
+|---|---|
+| **Hybrid encoder** | Morphology conv branch + EfficientNet-B0 fusion stack (cross-attention, soft decision tree, prototype head) |
+| **Isolated CINN** | Detached trunk, zero flow blend into classifier; invertibility for sampling & counterfactual analysis |
+| **Patient-grouped splits** | Repeated `GroupShuffleSplit` search; programmatic overlap audits |
+| **Leakage guards** | Condition vector excluded from classifier; fast-ML rejects target-derived metadata; shortcut audit |
+| **Reproducible runs** | Seeded training, exported configs, metrics CSVs, and paper-readiness audits |
+| **Ablation suite** | Four variants: `full`, `yolo_cnn`, `cnn_cinn`, `yolo_cinn` |
+| **Baselines & fast ML** | Matched-budget CNN baselines + classical ML on image-derived features |
+
+---
 
 ## Architecture
 
 ```mermaid
 flowchart TD
-  img["Cell image"] --> morph["MorphBranch (conv stack)"]
-  img --> cnn["EfficientNet-B0"]
-  morph --> fusion["FusionStack"]
-  cnn --> fusion
-  fusion --> heads["cancer / severity / prognosis"]
-  embed["Label embedding"] --> flow["ConditionalFlow"]
-  fusion --> flow
-  flow --> bayes["log p(x|y)"]
-  flow --> gen["inverse sampling"]
+  img["Single-cell image"] --> pre["Preprocess · augment"]
+  pre --> morph["Morphology branch"]
+  pre --> cnn["EfficientNet-B0"]
+  morph --> trunk["256-d fusion trunk"]
+  cnn --> trunk
+  trunk --> cls["Subtype classifier"]
+  cls --> out["Forward probabilities"]
+  trunk -. detach .-> flow["Conditional CINN"]
+  embed["Label embedding"] --> flow
+  flow --> lat["Latent codes"]
+  flow --> inv["Inverse · sampling"]
 ```
 
-### Morph branch (`MorphBranch` in `models.py`)
+**Forward path:** morphology branch + CNN → fusion trunk → discriminative heads.
 
-Small conv stack → cell type, hema stage, BMP, 256-d features. Not a YOLO detector — just a lightweight morphology encoder.
+**Invertible path:** a *detached* copy of the trunk passes through affine coupling layers conditioned on a learned subtype embedding. The flow is trained by conditional NLL and does not alter forward logits (`FLOW_BLEND = 0`).
 
-### CNN branch (`models.py`)
+<details>
+<summary><strong>Component details</strong></summary>
 
-EfficientNet-B0 (ImageNet weights, lower layers frozen) → 512-d projection + supervised
-cancer head (`cnn_cancer`).
+### Morphology branch (`MorphBranch`)
+
+Compact conv stack → cell-type read-outs, auxiliary BMP/hema cues, and a 256-d branch embedding. Not an object detector—inputs are pre-cropped single cells.
+
+### CNN branch
+
+EfficientNet-B0 (ImageNet init, lower layers frozen) → 512-d projection fused into the shared trunk.
 
 ### Fusion stack (`fusion.py`)
 
-1. **BranchAttn** — each branch attends to the other; residual update.
-2. **Concat → Linear → BatchNorm → SiLU → Dropout → SE block → BatchNorm** = shared trunk.
-3. Three heads on the trunk:
-   - **Logistic** (`nn.Linear`) — primary discriminative path.
-   - **SoftDecisionTree** — 4 split nodes, 8 leaves; sigmoid gates route softly to leaf logits.
-   - **PrototypeHead** — learned class centroids; logits = negative L2 distance (manual expand/subtract for MPS; `torch.cdist` backward breaks on Apple GPU).
-4. **Ensemble** — softmax blend of learnable weights default `[0.5, 0.25, 0.25]`.
-
-Reported cancer logits: logistic trunk, optionally mixed with the fusion ensemble
-(`FUSION_BLEND=0.25`). The flow Bayes term is not consumed by the classifier
-(`FLOW_BLEND=0.0` default). See `DiagnosticModel.forward`.
+1. **BranchAttn** — cross-branch attention with residual update  
+2. **Trunk** — concat → linear → BN → SiLU → dropout → SE → BN  
+3. **Heads** — logistic, soft decision tree (4 splits / 8 leaves), prototype (L2-to-centroid logits)  
+4. **Ensemble** — learnable softmax blend (default `[0.5, 0.25, 0.25]`)
 
 ### Conditional flow (`models.py`)
 
-Stack of affine coupling layers + feature-reversal permutations, conditioned on a learned
-disease-label embedding. Trained with negative log-likelihood (`FLOW_NLL_WEIGHT`). Exposes
-`forward`, `inverse`, `sample`, `log_prob`, and a Bayes classifier over classes.
-The shared trunk is detached before the flow, so the CINN trains as an inverse/density head
-without pushing gradients back into the classifier representation.
-
-Flow training starts after `NN_WARMUP_EPOCHS` (3); variants without a flow save checkpoints from
-epoch 1.
+Stack of affine coupling layers + feature-reversal permutations, conditioned on a learned disease-label embedding. Exposes `forward`, `inverse`, `sample`, and `log_prob`. Flow warmup: `NN_WARMUP_EPOCHS = 3`.
 
 ### Ablation variants
 
-| `variant`   | Morph | CNN | Flow |
-|-------------|------|-----|------|
-| `full`      | ✓    | ✓   | ✓    |
-| `yolo_cnn`  | ✓    | ✓   | —    |
-| `cnn_cinn`  | —    | ✓   | ✓    |
-| `yolo_cinn` | ✓    | —   | ✓    |
+| Variant | Morph | CNN | Flow |
+|---------|:-----:|:---:|:----:|
+| `full` | ✓ | ✓ | ✓ |
+| `yolo_cnn` | ✓ | ✓ | — |
+| `cnn_cinn` | — | ✓ | ✓ |
+| `yolo_cinn` | ✓ | — | ✓ |
 
-## Data pipeline
+</details>
 
-1. **Normalize** — optional manifest-driven exports keep datasets separate on disk while
-   converting them to the same canonical row schema (`DATA_NORMALIZATION.md`).
-2. **Load** — Matek-19 + optional PBC + optional bone marrow + optional C-NMC corpus.
-3. **Merge** — corpus rows keep direct ALL/Healthy labels; morphology rows fill missing classes.
-4. **Split** — repeated `GroupShuffleSplit` search on `patient_id` (70/15/15 train/val/test);
-   the selected split keeps patient separation and best preserves class distribution. C-NMC
-   patient ids from `UID_<pid>_…_(all|hem)` via `CNMC_PATIENT_REGEX`.
-5. **Subsample** — optional `SAMPLE_FRACTION` (e.g. 0.25) on train/val patients only; test fixed.
-6. **Homologate** — per-source RGB mean/std on train split → linear map to pooled reference
-   (`homologate.py`), then ImageNet normalize in `CellDataset`.
-7. **Balanced eval** — downsample test to min-class count per cancer label for macro-F1 reporting
-   (`PRIMARY_EVAL_SPLIT=balanced_test`).
-8. **Fast ML normalization** — `fast-train` fits a scikit-learn normalizer on train only,
-   transforms val/eval without refitting, and defaults to image-derived features to avoid
-   target-derived metadata leakage.
+---
 
-Class weights: effective-number weights on train, capped at `CLASS_WEIGHT_CAP`. Train loader
-uses `WeightedRandomSampler` when `USE_WEIGHTED_SAMPLER=True`, and cancer losses use per-row
-`cancer_confidence`.
+## Quick start
 
-## Training
-
-Shared budget for full model and baselines: AdamW, OneCycleLR, focal loss + label smoothing,
-same epochs, early stop on val macro-F1, grad clip 2.0.
-
-Multi-task loss weights in `config.py` (`CANCER_WEIGHT`, `CNN_CANCER_WEIGHT`, `FUSION_LOSS_WEIGHT`,
-`FLOW_NLL_WEIGHT`, etc.). Baselines (`baselines.py`) are single-network ResNet/EfficientNet
-classifiers with the same sampler, weights, and eval split.
-
-`python run.py experiment --sample 0.25` runs full model + baselines + ablation + benchmark on
-identical loaders and writes `comparison.csv` under `results_sample25/`.
-
-For a much faster classical ML route:
+### 1. Install
 
 ```bash
-python run.py fast-train
+git clone https://github.com/synthica-org/ECHO.git
+cd ECHO
+
+python3 -m venv .venv
+source .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
 ```
 
-This trains Decision Tree, Random Forest, Extra Trees, HistGradientBoosting,
-Logistic Regression, Linear SVM, and optional XGBoost when installed. Fast training only
-accepts image-derived features; target-derived morphology/source metadata is rejected by
-the leakage guard. It writes
-`fast_model_comparison.csv`, `fast_model_metrics.json`, `fast_normalization_report.json`,
-`fast_best_model.joblib`, and `fast_normalizer.joblib`. Use `--max-train 0 --max-eval 0`
-to disable the default stratified speed caps.
+> On macOS, dataloaders default to `num_workers=0` to avoid shared-memory issues.
 
-To quantify whether forbidden metadata could explain accuracy without image signal, run:
+### 2. Download datasets
+
+Place a Kaggle API token at `~/.kaggle/kaggle.json`, then:
 
 ```bash
-python run.py shortcut-audit --out results_shortcut_audit
+python setup_datasets.py
 ```
 
-This trains metadata-only leakage probes on the train split and evaluates held-out splits.
-High source/path probe performance is reported as shortcut risk, not usable model accuracy.
-The paper-readiness audit requires this report to pass for the target results directory.
+This materializes `data/datasets.json` from `setup_datasets.json`. See [OPEN_SOURCE_DATASETS.md](OPEN_SOURCE_DATASETS.md) for source details.
 
-For real-data neural timing:
+### 3. Train
 
 ```bash
-python run.py speed-test --epochs 1
-python run.py speed-test --epochs 10 --max-train-batches 2 --max-val-batches 1
+python run.py train
 ```
 
-`speed-test` writes `results_speedtest/metrics/training_speed.json`. On the local CPU-only
-Mac test environment, the bounded 1-epoch profile (`yolo_cnn`, 96px, 18 train batches,
-8 val batches) completed in 102.7s. The tiny 10-epoch stability profile stopped at epoch 9
-via early stopping and reported a last-vs-first speed ratio of 0.94x.
+Checkpoints, metrics, and plots land in `results_v5/` by default.
 
-For a full 10-epoch benchmark, do not cap batches or sample the split:
+### 4. Run a paper-style experiment (optional)
 
 ```bash
-python run.py deep10-suite
-```
+# Full pipeline: train + baselines + ablation + benchmark (25% patient sample)
+python run.py experiment --sample 0.25
 
-`deep10-suite` defaults to full train/validation splits, uncapped neural batches,
-uncapped fast-ML rows, pretrained backbones, and 224px images. It writes a unified
-`results_deep10/metrics/deep10_summary.csv` with neural, fast-ML, and throughput rows.
-
-For the cohesive 50-epoch all-model run:
-
-```bash
-python run.py training-preflight \
-  --out results_preflight \
-  --variant full \
-  --image-size 224 \
-  --batch-size 32 \
-  --probe-batches 4
-
-python run.py full50-suite
-```
-
-`full50-suite` trains the full diagnostic pipeline, all diagnostic ablations, all
-ResNet/EfficientNet baselines, and all enabled fast classical classifiers from one shared
-normalized train/val/eval split. It forces uncapped train/validation batches, uncapped
-fast-ML rows, no patient sampling, train-only normalizers, class-balanced weighting, and
-50 completed neural epochs by setting early-stop and overfit-stop patience beyond the
-epoch count while still recording overfitting metrics. Outputs are written to
-`results_full50/`, with `metrics/full50_summary.csv` as the top-level comparison.
-The primary `balanced_test` evaluation is patient/group-balanced by default: each present
-class contributes the same number of held-out patients or fallback groups, capped to one
-image per selected patient/group unless changed in `Config`.
-For clinical-claim checks, the same suite commands can use
-`--eval-split diagnosis_balanced_test`, which evaluates only direct-diagnosis rows. With the
-currently available public/local data this direct split covers Healthy and ALL only; all-class
-clinical claims require populating the trusted controlled cohort.
-`training-preflight` times real forward/backward optimizer steps on the current hardware
-and estimates full-epoch duration. Treat a failing preflight as evidence that the machine is
-not suitable for final full50 training.
-
-Before using results in the paper, run:
-
-```bash
+# Audit before citing results
 python run.py audit-paper-readiness --results-dir results_full50 --suite full50
 ```
 
-The report is intentionally strict: it fails if direct-diagnosis support is missing, if the
-full all-model suite has not run equally, if leakage checks are nonzero, or if required plots
-are absent.
-
-Reviewer-requested no-retraining experiments can be run against a saved full checkpoint:
-
-```bash
-python run.py paper-c1-seven-class \
-  --checkpoint results_v5/models/best_model.pth \
-  --out results_c1
-
-python run.py paper-c2-ablation \
-  --checkpoint results_v5/models/best_model.pth \
-  --out results_c2
-
-python run.py paper-c4-calibration \
-  --checkpoint results_v5/models/best_model.pth \
-  --out results_c4
-
-python run.py paper-c5-latent \
-  --checkpoint results_v5/models/best_model.pth \
-  --out results_c5
-
-python run.py paper-c6-robustness \
-  --checkpoint results_v5/models/best_model.pth \
-  --out results_c6
-
-python run.py paper-c7-gradcam \
-  --checkpoint results_v5/models/best_model.pth \
-  --out results_c7
-```
-
-`paper-c1-seven-class` exports `results_c1/metrics/per_class_metrics_7class.csv`,
-`results_c1/metrics/probability_outputs_7class.csv`,
-`results_c1/plots/confusion_matrix_7class.png`, and
-`results_c1/plots/per_class_f1_bar.png`. `paper-c2-ablation` exports
-`results_c2/metrics/ablation_table.csv`,
-`results_c2/benchmarks/ablation_summary.png`, and
-`results_c2/benchmarks/ablation_confusion_matrices.png`. `paper-c4-calibration`
-exports `results_c4/metrics/calibration_summary.csv` and
-`results_c4/plots/reliability_before_after.png`, plus the validation/eval logits used
-to fit and apply the temperature scaler. Both commands require a real checkpoint by
-default; `--allow-random-init` exists only for local command debugging.
-
-For multi-seed rigor, train the full pipeline once per seed into `results_seed42/`
-through `results_seed46/`, then aggregate the completed runs:
-
-```bash
-for seed in 42 43 44 45 46; do
-  python run.py paper-c3-train-seed \
-    --seed "$seed" \
-    --out "results_seed${seed}" \
-    --epochs 40
-done
-
-python run.py paper-c3-seeds --out results_c3
-```
-
-Each seed run uses the full model trainer and writes `models/best_model.pth`,
-`metrics/probability_outputs.csv`, `metrics/per_class_metrics.csv`, and the normal
-training plots. The aggregation step writes `seed_summary.csv`, `bootstrap_ci.csv`,
-and `seed_stability_bars.png`. Batch caps such as `--max-train-batches` and
-`--max-val-batches` are debug controls only; leave them at `0` for paper runs.
-Likewise, keep `--bootstrap-resamples` at its default for paper metrics.
-To check whether every reviewer artifact is genuinely paper-ready, run:
-
-```bash
-python run.py paper-category-c-audit
-```
-
-The audit writes `results_category_c/metrics/category_c_readiness_report.md` and
-fails if required files are missing, seven-class support is incomplete, seed runs are
-missing, or any checkpoint-based experiment was generated with `--allow-random-init`.
-
-## Evaluation & outputs
-
-Primary metrics: accuracy, macro-F1, balanced accuracy with bootstrap CIs (`stats.py`), Wilson
-intervals per class, temperature scaling + ECE (`calibration.py`), McNemar for ablation
-significance. Paper-facing seven-class cancer metrics average over all configured cancer
-classes; absent-class F1/recall is zero, not silently removed from the denominator.
-
-| Command | Output dir | Notes |
-|---------|------------|-------|
-| `train` | `results_v5/` | full model |
-| `baselines` | `results_v5/metrics/baseline_comparison.csv` | |
-| `ablation` | `ablation_metrics.csv`, `ablation_significance.csv` | |
-| `inverse` | `inverse_summary.json`, t-SNE plot | needs flow checkpoint |
-| `explain` | `gradcam_overlays.png` | optional SHAP |
-| `robustness` | blur/noise/jpeg/mag curves | |
-| `benchmark` | `benchmarks/architecture_summary.png` | latency/FLOPs only |
-| `fast-train` | `fast_model_comparison.csv`, `fast_best_model.joblib` | train-only normalized classical ML |
-| `deep10-suite` | `results_deep10/metrics/deep10_summary.csv` | full 10-epoch neural + fast-ML + throughput benchmark |
-| `full50-suite` | `results_full50/metrics/full50_summary.csv` | uncapped 50-epoch all-model training + eval |
-| `audit-paper-readiness` | `results_full50/metrics/paper_readiness_report.md` | gate-by-gate dataset, leakage, training, plot, and conclusion readiness |
-| `training-preflight` | `results_preflight/metrics/training_preflight_report.md` | real-batch optimizer timing and full-epoch speed feasibility |
-| `shortcut-audit` | `results_shortcut_audit/metrics/shortcut_audit_report.md` | forbidden metadata/path shortcut probe |
-| `paper-c1-seven-class` | `results_c1/metrics/per_class_metrics_7class.csv` | balanced seven-class test export |
-| `paper-c2-ablation` | `results_c2/metrics/ablation_table.csv` | four-way checkpoint ablation: Full, YOLO+CNN, CNN+CINN, YOLO+CINN |
-| `paper-c3-train-seed` | `results_seed*/metrics/probability_outputs.csv` | full-pipeline seed training run for C3 stability |
-| `paper-c3-seeds` | `results_c3/metrics/seed_summary.csv` | multi-seed summary and bootstrap CIs from seed result folders |
-| `paper-c4-calibration` | `results_c4/metrics/calibration_summary.csv` | validation-fit temperature scaling and before/after reliability |
-| `paper-c5-latent` | `results_c5/metrics/latent_separation.csv` | CINN latent t-SNE/UMAP and separation metrics |
-| `paper-c6-robustness` | `results_c6/metrics/robustness_summary.csv` | acquisition corruption robustness bar/heatmap |
-| `paper-c7-gradcam` | `results_c7/metrics/gradcam_focus_regions.csv` | representative Grad-CAM grid and focus-region table |
-| `paper-category-c-audit` | `results_category_c/metrics/category_c_readiness_report.md` | C1-C7 artifact and real-checkpoint readiness gate |
-| `speed-test` | `results_speedtest/metrics/training_speed.json` | bounded real-data epoch timing |
-| `experiment --sample 0.25` | `results_sample25/` | full pipeline comparison |
+---
 
 ## Datasets
 
 | Source | Kaggle slug | Role |
 |--------|-------------|------|
-| Matek-19 | `inhvnnhn/matek-19-dataset` | 15 cell types |
-| Bone marrow | `andrewmvd/bone-marrow-cell-classification` | extra morphology |
-| C-NMC | `andrewmvd/leukemia-classification` | direct ALL / Healthy |
+| **Matek-19** | [`inhvnnhn/matek-19-dataset`](https://www.kaggle.com/datasets/inhvnnhn/matek-19-dataset) | 15 cell-type morphology classes |
+| **Bone marrow** | [`andrewmvd/bone-marrow-cell-classification`](https://www.kaggle.com/datasets/andrewmvd/bone-marrow-cell-classification) | Dysplastic / erythroid morphology |
+| **C-NMC** | [`andrewmvd/leukemia-classification`](https://www.kaggle.com/datasets/andrewmvd/leukemia-classification) | Direct **ALL / Healthy** diagnosis labels |
 
-```bash
-python setup_datasets.py   # needs ~/.kaggle/kaggle.json
-```
+**Pipeline stages:** normalize → load → merge → patient split → optional subsample → stain homologation → balanced eval export.
 
-`setup_datasets.py` materializes `data/datasets.json` from `setup_datasets.json`, where each
-dataset has the same `storage`, `normalization`, `labels`, `split`, and `training` blocks.
-
-To register the next dataset once you provide it:
-
-```bash
-python setup_datasets.py --skip-defaults --extra-name my_dataset \
-  --extra-path data/my_dataset --extra-type generic_image_tree
-```
-
-For a trusted controlled-access hematology cohort, use a metadata table instead of folder-name
-labels:
+Register a custom dataset:
 
 ```bash
 python setup_datasets.py --skip-defaults \
-  --extra-name trusted_hematology_controlled \
-  --extra-type controlled_hematology_table \
-  --extra-path data/trusted_hematology_controlled \
-  --extra-metadata-table metadata.csv \
-  --extra-image-column single_cell_image \
-  --extra-image-column roi_image \
-  --extra-image-column wsi_tile_image \
-  --extra-patient-column patient_id \
-  --extra-diagnosis-column diagnosis
+  --extra-name my_dataset \
+  --extra-path data/my_dataset \
+  --extra-type generic_image_tree
 ```
 
-Expected columns include `patient_id`, `diagnosis`, optional `subtype`, optional `cell_type`,
-image path columns, and clinical biomarker columns such as `blast_pct`, `wbc`, `hemoglobin`,
-`platelets`, `ldh`, `urate`, `neutrophil_pct`, `lymphocyte_pct`, `granule_size`,
-`marrow_blast_pct`, `dysplasia_score`, and `molecular_risk_score`.
+Controlled-access cohorts (metadata-table loader) are supported—see [DATA_NORMALIZATION.md](DATA_NORMALIZATION.md) and `run.py validate-controlled-dataset`.
 
-Before enabling that cohort for paper conclusions, run the contract validator:
+---
+
+## Commands
+
+All entry points run through `run.py`:
 
 ```bash
-python run.py write-controlled-template \
-  --manifest setup_datasets.json \
-  --dataset trusted_hematology_controlled
-
-python run.py validate-controlled-dataset \
-  --manifest setup_datasets.json \
-  --dataset trusted_hematology_controlled
+python run.py <command> [options]
 ```
 
-The template command writes a header-only `metadata_template.csv` plus a data dictionary. The
-validator writes `controlled_dataset_contract_report.json` and `.md`, and fails until all
-required classes, patient IDs, image modalities, biomarkers, subtype labels, and image files
-are present.
+### Core training
 
-## Install & run
+| Command | Description |
+|---------|-------------|
+| `train` | Train the full ECHO diagnostic pipeline |
+| `baselines` | ResNet-50 / EfficientNet-B0 under matched budget |
+| `ablation` | Train and compare all four architecture variants |
+| `benchmark` | Params, latency, and FLOPs summary |
+| `experiment` | End-to-end train + baselines + ablation + benchmark |
+
+### Fast & lightweight paths
+
+| Command | Description |
+|---------|-------------|
+| `fast-train` | Classical ML on image-derived features (leakage-safe) |
+| `speed-test` | Bounded real-data epoch timing profile |
+| `deep10-suite` | Full 10-epoch neural + fast-ML benchmark |
+| `full50-suite` | Uncapped 50-epoch all-model training suite |
+| `training-preflight` | Hardware feasibility check before long runs |
+
+### Analysis & paper artifacts
+
+| Command | Description |
+|---------|-------------|
+| `inverse` | Round-trip error, t-SNE, conditional sampling |
+| `explain` | Grad-CAM overlays (optional SHAP) |
+| `robustness` | Blur / noise / JPEG / magnification curves |
+| `shortcut-audit` | Metadata-only shortcut probe |
+| `audit-paper-readiness` | Strict gate for paper-ready result dirs |
+| `paper-c1-seven-class` … `paper-c7-gradcam` | Checkpoint-based paper experiments |
+| `paper-c3-seeds` | Multi-seed aggregation |
+
+<details>
+<summary><strong>Example: paper experiments from a checkpoint</strong></summary>
 
 ```bash
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-python run.py train
+CKPT=results_v5/models/best_model.pth
+
+python run.py paper-c2-ablation  --checkpoint "$CKPT" --out results_c2
+python run.py paper-c4-calibration --checkpoint "$CKPT" --out results_c4
+python run.py paper-c5-latent     --checkpoint "$CKPT" --out results_c5
+python run.py paper-c7-gradcam    --checkpoint "$CKPT" --out results_c7
 ```
 
-On macOS, dataloaders use `num_workers=0` to avoid shared-memory issues.
+Multi-seed training:
 
-## Module map
+```bash
+for seed in 42 43 44 45 46; do
+  python run.py paper-c3-train-seed --seed "$seed" --out "results_seed${seed}" --epochs 40
+done
+python run.py paper-c3-seeds --out results_c3
+```
 
-| File | Role |
-|------|------|
-| `config.py` | hyperparameters, paths, device |
-| `labels.py` | cell-type → weak targets, condition vector |
-| `data.py` | loaders, patient split, balanced eval |
-| `homologate.py` | stain RGB alignment |
-| `cancer_corpus.py` | C-NMC direct labels |
-| `fusion.py` | cross-attn, SE, soft tree, prototype |
-| `models.py` | YOLO, CNN, flow, full model |
-| `train.py` | training loop, metrics export |
-| `baselines.py` | ResNet / EfficientNet comparators |
-| `ablation.py` | variant training + McNemar |
-| `experiment.py` | unified train/baseline/ablation/benchmark |
-| `calibration.py` | ECE, temperature scaling |
-| `stats.py` | bootstrap CI, Wilson, McNemar |
-| `inverse.py` | round-trip check, sampling, counterfactuals |
-| `explain.py` | Grad-CAM, optional SHAP |
-| `robustness.py` | degradation suite |
-| `external_val.py` | checkpoint on external folder |
-| `benchmark.py` | params / latency / FLOPs |
+</details>
 
-## Methodology fixes (vs old monolithic `model.py`)
+---
 
-- Removed label leakage (condition vector no longer in classifier).
-- Masked proxy diagnosis-derived auxiliary labels out of multi-task losses.
-- Fast ML path rejects target-derived morphology/source metadata.
-- Patient-level splits instead of row-level shuffle.
-- Repeated split search and effective-number class weights reduce imbalance artifacts.
-- Balanced 7-class eval export; absent classes reported in stats.
-- CNN cancer head actually trained; baselines get equal budget.
-- Real invertible flow with inverse/sampling.
-- No per-logit z-score before softmax; calibration via temperature scaling.
+## Evaluation & outputs
 
-Manuscript edits: `CLAIMS_TO_FIX.md`. Old results backup note: `RESULTS_BACKUP.md`.
+**Primary metrics:** accuracy, macro-F1, balanced accuracy with bootstrap CIs (`stats.py`), Wilson intervals per class, temperature scaling + ECE (`calibration.py`), McNemar for ablation significance.
+
+Default results layout:
+
+```
+results_v5/
+├── models/          # checkpoints
+├── metrics/         # CSV / JSON metrics
+├── plots/           # confusion matrices, curves
+└── benchmarks/      # architecture summaries
+```
+
+After any run, inspect `dataset_stats.json` for per-split class counts and label provenance.
+
+---
+
+## Project structure
+
+```
+ECHO/
+├── run.py                 # CLI entry point
+├── setup_datasets.py      # Dataset download & manifest builder
+├── setup_datasets.json    # Dataset registry template
+├── requirements.txt
+├── paper/                 # Manuscript (LaTeX + figures)
+├── src/
+│   ├── config.py          # Hyperparameters & paths
+│   ├── models.py          # Morph branch, CNN, CINN, full model
+│   ├── fusion.py          # Cross-attn, soft tree, prototype
+│   ├── data.py            # Loaders, splits, balanced eval
+│   ├── labels.py          # Cell-type → weak targets, condition vector
+│   ├── train.py           # Training loop & metric export
+│   ├── baselines.py       # CNN comparators
+│   ├── ablation.py        # Variant training + McNemar
+│   ├── calibration.py     # ECE, temperature scaling
+│   ├── stats.py           # Bootstrap CI, Wilson, McNemar
+│   ├── inverse.py         # Round-trip, sampling, counterfactuals
+│   ├── explain.py         # Grad-CAM
+│   ├── robustness.py      # Degradation suite
+│   ├── fast_ml.py         # Leakage-safe classical ML
+│   └── paper_experiments.py
+└── tests/
+    └── test_regressions.py
+```
+
+---
+
+## Labels & leakage control
+
+Public datasets ship **cell-type** annotations. Cancer, severity, prognosis, and bone-marrow-process targets are **deterministic maps from cell type** in `src/labels.py` (WHO-informed morphology priors)—they are **not** confirmed diagnoses.
+
+| Label source | Classes | Use |
+|--------------|---------|-----|
+| **Diagnosis** (C-NMC) | Healthy, ALL | Primary clinical metrics |
+| **Morphology** (Matek, bone marrow) | Mapped subtypes | Weak auxiliary / morphology scope |
+
+The 25-dim `condition_vector` is a synthetic morphology prior used **only** by the generative flow and is **never** fed to the cancer classifier.
+
+Key methodology fixes (vs. the original monolithic prototype):
+
+- Removed label leakage (condition vector isolated from classifier)
+- Patient-level splits instead of row-level shuffle
+- Masked proxy labels on diagnosis rows in auxiliary losses
+- Fast ML rejects target-derived metadata features
+- Real invertible flow with inverse / sampling
+- Temperature scaling instead of per-logit z-score hacks
+
+See [METHODOLOGY.md](METHODOLOGY.md) for the full protocol.
+
+---
+
+## Documentation
+
+| Document | Contents |
+|----------|----------|
+| [METHODOLOGY.md](METHODOLOGY.md) | Study design, splits, leakage control, training |
+| [DATA_NORMALIZATION.md](DATA_NORMALIZATION.md) | Canonical row schema & homologation |
+| [OPEN_SOURCE_DATASETS.md](OPEN_SOURCE_DATASETS.md) | Public dataset notes |
+| [COLAB_RUNBOOK.md](COLAB_RUNBOOK.md) | Colab execution guide |
+| [paper/main.tex](paper/main.tex) | Manuscript source |
+
+---
 
 ## Limitations
 
-Weak labels, single-cell not patient-level, no WBC/biomarker metadata in these datasets,
-homologation is linear RGB not full stain normalization. External eval on cell-type-only data
-measures morphology transfer, not diagnostic transfer.
+- Weak, morphology-derived labels for most cancer classes; only C-NMC carries direct diagnosis labels for Healthy / ALL.
+- Single-cell images—not patient-level diagnoses from a full smear review.
+- Class may be confounded with dataset of origin (scanner, stain, specimen type).
+- Homologation is linear RGB alignment, not full stain normalization.
+- No external multi-site validation in the default public-data configuration.
+
+Run `python run.py shortcut-audit` to quantify source/path shortcut risk on your result directory.
+
+---
+
+## Citation
+
+If you use this code or build on the ECHO framework, please cite:
+
+```bibtex
+@article{Bui2026ECHO,
+  author  = {Quang Bui and Adit Rajaram and Saharsh Ambati and Gokul Hari},
+  title   = {{ECHO}: A Conditional Invertible Framework for Class-Conditional Latent Modeling of Hematologic Cell Morphology},
+  journal = {Synthica Research Group},
+  year    = {2026},
+  note    = {Manuscript in preparation}
+}
+```
+
+Prior exploratory work:
+
+```bibtex
+@article{Bui2026preprint,
+  author  = {Quang Bui and Adit Rajaram and Saharsh Ambati and Gokul Hari},
+  title   = {Predicting Hematologic Malignancies Cancer With an Inverse {AI} Diagnoser},
+  journal = {Research Square},
+  year    = {2026},
+  doi     = {10.21203/rs.3.rs-9626461/v1},
+  note    = {Preprint, superseded by ECHO}
+}
+```
+
+---
+
+## Authors
+
+**Synthica Research Group**
+
+| | |
+|---|---|
+| Quang Bui | Dataset normalization, evaluation protocol, manuscript |
+| Adit Rajaram | Experimental design, CINN implementation, statistics |
+| Saharsh Ambati | Encoder & morphology-branch architecture |
+| Gokul Hari | Morphological analysis & documentation |
+
+---
+
+<div align="center">
+
+**Research code · Not for clinical use**
+
+</div>
