@@ -1,6 +1,6 @@
 # Fdb version 4
-["pdflatex"] 1783185744.35947 "/Users/buno/Documents/coding/synthica-org/ECHO/paper/main.tex" "main.pdf" "main" 1783185746.94193 0
-  "/Users/buno/Documents/coding/synthica-org/ECHO/paper/main.tex" 1783185741.66303 54264 e02b8d9bf64947aa0d50abb62224ecc1 ""
+["pdflatex"] 1783259566.3799 "/Users/buno/Documents/coding/synthica-org/ECHO/paper/main.tex" "main.pdf" "main" 1783259568.07917 0
+  "/Users/buno/Documents/coding/synthica-org/ECHO/paper/main.tex" 1783259564.34666 53094 f3cfbf7c47aa62a024750753787ee313 ""
   "/usr/local/texlive/2025/texmf-dist/fonts/enc/dvips/base/8r.enc" 1165713224 4850 80dc9bab7f31fb78a000ccfed0e27cab ""
   "/usr/local/texlive/2025/texmf-dist/fonts/map/fontname/texfonts.map" 1577235249 3524 cb3e574dea2d1052e39280babc910dc8 ""
   "/usr/local/texlive/2025/texmf-dist/fonts/tfm/adobe/courier/pcrr7t.tfm" 1136768653 960 379cc0019370a9e0208a0a3f949f847a ""
@@ -213,9 +213,9 @@
   "/usr/local/texlive/2025/texmf-var/fonts/map/pdftex/updmap/pdftex.map" 1742829075 5467155 19efa205003f9ecad95fbbaa6ff24da1 ""
   "/usr/local/texlive/2025/texmf-var/web2c/pdftex/pdflatex.fmt" 1742828982 3345738 1a116aee391f9ca6868a19318210cb47 ""
   "/usr/local/texlive/2025/texmf.cnf" 1741450484 577 418a7058ec8e006d8704f60ecd22c938 ""
-  "main.aux" 1783185746.81896 11524 f4e59af8d29982ba5865ccd43e1ecafb "pdflatex"
-  "main.out" 1783185746.82063 6591 10f63050e9dfb1acaf7e89f45fe069b8 "pdflatex"
-  "main.tex" 1783185741.66303 54264 e02b8d9bf64947aa0d50abb62224ecc1 ""
+  "main.aux" 1783259567.97878 11557 a8ced84a2ea348cbea028824edccc73f "pdflatex"
+  "main.out" 1783259567.98001 6591 10f63050e9dfb1acaf7e89f45fe069b8 "pdflatex"
+  "main.tex" 1783259564.34666 53094 f3cfbf7c47aa62a024750753787ee313 ""
   "t5_ablation_summary.png" 1783176473.0318 49499 bdfaaaf36e4fb7b88ea09c619ee63c8c ""
   "t5_calibration.png" 1783175112.86733 82797 b71519edd6ea5bd143e2e0bd1caf56d3 ""
   "t5_confusion_cnn_cinn.png" 1783175112.86913 68560 8da2d123fba1d965e8427504dab4b6f7 ""

@@ -1,4 +1,4 @@
-This is pdfTeX, Version 3.141592653-2.6-1.40.27 (TeX Live 2025) (preloaded format=pdflatex 2025.3.24)  5 JUL 2026 00:24
+This is pdfTeX, Version 3.141592653-2.6-1.40.27 (TeX Live 2025) (preloaded format=pdflatex 2025.3.24)  5 JUL 2026 20:53
 entering extended mode
  restricted \write18 enabled.
  %&-line parsing enabled.
@@ -857,25 +857,12 @@ Package microtype Info: No adjustment of character kerning.
 (/usr/local/texlive/2025/texmf-dist/tex/latex/microtype/mt-ptm.cfg
 File: mt-ptm.cfg 2006/04/20 v1.7 microtype config. file: Times (RS)
 )
-LaTeX Font Info:    Calculating math sizes for size <11.2> on input line 61.
-
 (/usr/local/texlive/2025/texmf-dist/tex/latex/microtype/mt-cmr.cfg
 File: mt-cmr.cfg 2013/05/19 v2.2 microtype config. file: Computer Modern Roman 
 (RS)
 )
+LaTeX Font Info:    Trying to load font information for U+msa on input line 86.
 
-LaTeX Font Warning: Font shape `OT1/cmr/m/n' in size <5.59999> not available
-(Font)              size <6> substituted on input line 61.
-
-
-LaTeX Font Warning: Font shape `OML/cmm/m/it' in size <5.59999> not available
-(Font)              size <6> substituted on input line 61.
-
-
-LaTeX Font Warning: Font shape `OMS/cmsy/m/n' in size <5.59999> not available
-(Font)              size <6> substituted on input line 61.
-
-LaTeX Font Info:    Trying to load font information for U+msa on input line 61.
 
 (/usr/local/texlive/2025/texmf-dist/tex/latex/amsfonts/umsa.fd
 File: umsa.fd 2013/01/14 v3.01 AMS symbols A
@@ -883,7 +870,7 @@ File: umsa.fd 2013/01/14 v3.01 AMS symbols A
 (/usr/local/texlive/2025/texmf-dist/tex/latex/microtype/mt-msa.cfg
 File: mt-msa.cfg 2006/02/04 v1.1 microtype config. file: AMS symbols (a) (RS)
 )
-LaTeX Font Info:    Trying to load font information for U+msb on input line 61.
+LaTeX Font Info:    Trying to load font information for U+msb on input line 86.
 
 
 (/usr/local/texlive/2025/texmf-dist/tex/latex/amsfonts/umsb.fd
@@ -892,21 +879,6 @@ File: umsb.fd 2013/01/14 v3.01 AMS symbols B
 (/usr/local/texlive/2025/texmf-dist/tex/latex/microtype/mt-msb.cfg
 File: mt-msb.cfg 2005/06/01 v1.0 microtype config. file: AMS symbols (b) (RS)
 )
-LaTeX Font Info:    Calculating math sizes for size <9.5> on input line 61.
-
-
-LaTeX Font Warning: Font shape `OT1/cmr/m/n' in size <9.5> not available
-(Font)              size <9> substituted on input line 61.
-
-
-LaTeX Font Warning: Font shape `OML/cmm/m/it' in size <9.5> not available
-(Font)              size <9> substituted on input line 61.
-
-
-LaTeX Font Warning: Font shape `OMS/cmsy/m/n' in size <9.5> not available
-(Font)              size <9> substituted on input line 61.
-
-
 
 
 
@@ -917,7 +889,7 @@ ocal/texlive/2025/texmf-dist/fonts/enc/dvips/base/8r.enc}
 ]
 
 LaTeX Font Info:    Trying to load font information for OT1+pcr on input line 2
-47.
+52.
 (/usr/local/texlive/2025/texmf-dist/tex/latex/psnfss/ot1pcr.fd
 File: ot1pcr.fd 2001/06/04 font definitions for OT1/pcr.
 )
@@ -936,61 +908,61 @@ Package microtype Info: Loading generic protrusion settings for font family
 
 
 [4]
-<t5_confusion_cnn_cinn.png, id=226, 1511.4066pt x 641.2758pt>
+<t5_confusion_cnn_cinn.png, id=225, 1511.4066pt x 641.2758pt>
 File: t5_confusion_cnn_cinn.png Graphic file (type png)
 <use t5_confusion_cnn_cinn.png>
-Package pdftex.def Info: t5_confusion_cnn_cinn.png  used on input line 534.
+Package pdftex.def Info: t5_confusion_cnn_cinn.png  used on input line 539.
 (pdftex.def)             Requested size: 185.84401pt x 78.84807pt.
 
 
-<t5_ablation_summary.png, id=230, 584.03194pt x 321.14981pt>
+<t5_ablation_summary.png, id=229, 584.03194pt x 321.14981pt>
 File: t5_ablation_summary.png Graphic file (type png)
 <use t5_ablation_summary.png>
-Package pdftex.def Info: t5_ablation_summary.png  used on input line 590.
+Package pdftex.def Info: t5_ablation_summary.png  used on input line 595.
 (pdftex.def)             Requested size: 215.97943pt x 118.76476pt.
 
 
 [5 <./t5_confusion_cnn_cinn.png> <./t5_ablation_summary.png>]
-<t5_latent_space.png, id=243, 715.473pt x 569.4876pt>
+<t5_latent_space.png, id=242, 715.473pt x 569.4876pt>
 File: t5_latent_space.png Graphic file (type png)
 <use t5_latent_space.png>
-Package pdftex.def Info: t5_latent_space.png  used on input line 635.
+Package pdftex.def Info: t5_latent_space.png  used on input line 640.
 (pdftex.def)             Requested size: 200.91173pt x 159.91599pt.
 
-Underfull \hbox (badness 1533) in paragraph at lines 641--641
+Underfull \hbox (badness 1533) in paragraph at lines 646--646
 \OT1/ptm/m/n/9 (+20) The codes are con-di-tioned on the true sub-type la-bel, s
 o this
  []
 
 
-Underfull \hbox (badness 2547) in paragraph at lines 647--660
+Underfull \hbox (badness 2547) in paragraph at lines 652--665
 []\OT1/ptm/m/n/10 (+20) We re-port the aux-il-iary heads (bone-marrow pro-cess,
 
  []
 
 
-Underfull \hbox (badness 7522) in paragraph at lines 647--660
+Underfull \hbox (badness 7522) in paragraph at lines 652--665
 \OT1/ptm/m/n/10 (+20) hematopoiesis stage, sever-ity, prog-no-sis) trans-par-en
 tly,
  []
 
 
 
-<t5_calibration.png, id=246, 1004.0712pt x 424.4658pt>
+<t5_calibration.png, id=245, 1004.0712pt x 424.4658pt>
 File: t5_calibration.png Graphic file (type png)
 <use t5_calibration.png>
-Package pdftex.def Info: t5_calibration.png  used on input line 674.
+Package pdftex.def Info: t5_calibration.png  used on input line 679.
 (pdftex.def)             Requested size: 215.97943pt x 91.3037pt.
 
 
 [6 <./t5_latent_space.png> <./t5_calibration.png>]
-Underfull \hbox (badness 10000) in paragraph at lines 715--724
+Underfull \hbox (badness 10000) in paragraph at lines 720--729
 []\OT1/ptm/m/n/10 (+20) Per-class be-hav-ior is con-sis-tent with es-tab-lished
 
  []
 
 
-Underfull \hbox (badness 4582) in paragraph at lines 715--724
+Underfull \hbox (badness 4582) in paragraph at lines 720--729
 \OT1/ptm/m/n/10 (+20) resid-ual er-rors sit at the Healthy--ALL boundary---the
  []
 
@@ -999,18 +971,12 @@ Underfull \hbox (badness 4582) in paragraph at lines 715--724
 
 
 [7]
-Underfull \hbox (badness 3229) in paragraph at lines 853--856
-\OT1/ptm/m/it/9 (+20) Re-search Square\OT1/ptm/m/n/9 (+20) , preprint, 2026, do
-i: 10.21203/rs.3.rs-
- []
-
-
-Underfull \hbox (badness 10000) in paragraph at lines 858--860
+Underfull \hbox (badness 10000) in paragraph at lines 863--865
 []$\OT1/pcr/m/n/9 https : / / www . kaggle . com / datasets / andrewmvd /
  []
 
 
-Underfull \hbox (badness 10000) in paragraph at lines 862--864
+Underfull \hbox (badness 10000) in paragraph at lines 867--869
 \OT1/ptm/m/n/9 (+20) Avail-able: []$\OT1/pcr/m/n/9 https : / / www . kaggle . c
 om / datasets /
  []
@@ -1018,18 +984,18 @@ om / datasets /
 
 
 
-Underfull \hbox (badness 10000) in paragraph at lines 880--885
+Underfull \hbox (badness 10000) in paragraph at lines 885--890
 []$\OT1/pcr/m/n/9 https : / / www . kaggle . com / datasets / inhvnnhn /
  []
 
 
-Underfull \hbox (badness 1789) in paragraph at lines 896--899
+Underfull \hbox (badness 1789) in paragraph at lines 901--904
 \OT1/ptm/m/n/9 (+20) of mor-phol-ogy to acute myeloid leukemia clas-si-fi-ca-ti
 on,''
  []
 
 
-Underfull \hbox (badness 1817) in paragraph at lines 901--904
+Underfull \hbox (badness 1817) in paragraph at lines 906--909
 []\OT1/ptm/m/n/9 (+20) A. Paszke et al., ``Py-Torch: An im-per-a-tive style, hi
 gh-
  []
@@ -1041,23 +1007,15 @@ gh-
 LaTeX2e <2024-11-01> patch level 2
 L3 programming layer <2025-01-18>
  ***********
-
-
-LaTeX Font Warning: Size substitutions with differences
-(Font)              up to 0.5pt have occurred.
-
-
-LaTeX Warning: Label(s) may have changed. Rerun to get cross-references right.
-
 Package rerunfilecheck Info: File `main.out' has not changed.
 (rerunfilecheck)             Checksum: 10F63050E9DFB1ACAF7E89F45FE069B8;6591.
  ) 
 Here is how much of TeX's memory you used:
- 26649 strings out of 473190
- 492576 string characters out of 5715800
- 926706 words of memory out of 5000000
- 49084 multiletter control sequences out of 15000+600000
- 609466 words of font info for 319 fonts, out of 8000000 for 9000
+ 26553 strings out of 473190
+ 490767 string characters out of 5715800
+ 926347 words of memory out of 5000000
+ 49001 multiletter control sequences out of 15000+600000
+ 602055 words of font info for 289 fonts, out of 8000000 for 9000
  1141 hyphenation exceptions out of 8191
  84i,9n,87p,1001b,831s stack positions out of 10000i,1000n,20000p,200000b,200000s
 </usr/local/texlive/2025/texmf-dist/fonts/type1/public/amsfonts/cm/cmbx10.pfb
@@ -1077,16 +1035,15 @@ ve/2025/texmf-dist/fonts/type1/public/amsfonts/cm/cmr5.pfb></usr/local/texlive/
 exmf-dist/fonts/type1/public/amsfonts/cm/cmsy10.pfb></usr/local/texlive/2025/te
 xmf-dist/fonts/type1/public/amsfonts/cm/cmsy5.pfb></usr/local/texlive/2025/texm
 f-dist/fonts/type1/public/amsfonts/cm/cmsy7.pfb></usr/local/texlive/2025/texmf-
-dist/fonts/type1/public/amsfonts/cm/cmsy8.pfb></usr/local/texlive/2025/texmf-di
-st/fonts/type1/urw/courier/ucrr8a.pfb></usr/local/texlive/2025/texmf-dist/fonts
-/type1/urw/times/utmb8a.pfb></usr/local/texlive/2025/texmf-dist/fonts/type1/urw
-/times/utmbi8a.pfb></usr/local/texlive/2025/texmf-dist/fonts/type1/urw/times/ut
-mr8a.pfb></usr/local/texlive/2025/texmf-dist/fonts/type1/urw/times/utmri8a.pfb>
-
-Output written on main.pdf (8 pages, 525241 bytes).
+dist/fonts/type1/urw/courier/ucrr8a.pfb></usr/local/texlive/2025/texmf-dist/fon
+ts/type1/urw/times/utmb8a.pfb></usr/local/texlive/2025/texmf-dist/fonts/type1/u
+rw/times/utmbi8a.pfb></usr/local/texlive/2025/texmf-dist/fonts/type1/urw/times/
+utmr8a.pfb></usr/local/texlive/2025/texmf-dist/fonts/type1/urw/times/utmri8a.pf
+b>
+Output written on main.pdf (8 pages, 516683 bytes).
 PDF statistics:
- 389 PDF objects out of 1000 (max. 8388607)
- 320 compressed objects within 4 object streams
+ 384 PDF objects out of 1000 (max. 8388607)
+ 317 compressed objects within 4 object streams
  65 named destinations out of 1000 (max. 500000)
- 68905 words of extra memory for PDF output out of 74296 (max. 10000000)
+ 63785 words of extra memory for PDF output out of 74296 (max. 10000000)
 
