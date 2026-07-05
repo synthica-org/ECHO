@@ -24,17 +24,24 @@ from PIL import Image, ImageFilter
 FEATURE_SETS = ("color_moments", "thumbnail", "blur")
 
 
-def _load_rgb(path: str, size: int = 64) -> np.ndarray:
+def _open_rgb(path: str, grayscale: bool = False) -> Image.Image:
     try:
-        img = Image.open(path).convert("RGB").resize((size, size))
+        img = Image.open(path).convert("RGB")
     except Exception:
-        img = Image.new("RGB", (size, size))
+        img = Image.new("RGB", (64, 64))
+    if grayscale:  # collapse color, keep 3 channels -> tests how much shortcut is color vs brightness/layout
+        img = img.convert("L").convert("RGB")
+    return img
+
+
+def _load_rgb(path: str, size: int = 64, grayscale: bool = False) -> np.ndarray:
+    img = _open_rgb(path, grayscale).resize((size, size))
     return np.asarray(img, dtype=np.float32) / 255.0
 
 
-def _features_for_image(path: str, feature_set: str) -> np.ndarray:
+def _features_for_image(path: str, feature_set: str, grayscale: bool = False) -> np.ndarray:
     if feature_set == "color_moments":
-        arr = _load_rgb(path, 64)  # (H, W, 3)
+        arr = _load_rgb(path, 64, grayscale)  # (H, W, 3)
         feats = []
         for c in range(3):
             ch = arr[:, :, c].reshape(-1)
@@ -47,26 +54,21 @@ def _features_for_image(path: str, feature_set: str) -> np.ndarray:
             ]
         return np.asarray(feats, dtype=np.float32)  # 15 dims
     if feature_set == "thumbnail":
-        try:
-            img = Image.open(path).convert("RGB").resize((8, 8))
-        except Exception:
-            img = Image.new("RGB", (8, 8))
+        img = _open_rgb(path, grayscale).resize((8, 8))
         return (np.asarray(img, dtype=np.float32) / 255.0).reshape(-1)  # 192 dims
     if feature_set == "blur":
-        try:
-            img = Image.open(path).convert("RGB").filter(ImageFilter.GaussianBlur(8)).resize((12, 12))
-        except Exception:
-            img = Image.new("RGB", (12, 12))
+        img = _open_rgb(path, grayscale).filter(ImageFilter.GaussianBlur(8)).resize((12, 12))
         return (np.asarray(img, dtype=np.float32) / 255.0).reshape(-1)  # 432 dims
     raise ValueError(f"unknown feature_set={feature_set!r}")
 
 
-def extract_domain_features(df: pd.DataFrame, feature_set: str, max_rows: int = 0) -> np.ndarray:
+def extract_domain_features(df: pd.DataFrame, feature_set: str, max_rows: int = 0,
+                            grayscale: bool = False) -> np.ndarray:
     """Morphology-free feature matrix for ``df`` (one row per image)."""
     frame = df
     if max_rows and len(df) > max_rows:
         frame = df.iloc[:max_rows]
-    rows = [_features_for_image(str(p), feature_set) for p in frame["image_path"].tolist()]
+    rows = [_features_for_image(str(p), feature_set, grayscale) for p in frame["image_path"].tolist()]
     if not rows:
         return np.zeros((0, 0), dtype=np.float32)
     return np.vstack(rows)
@@ -118,11 +120,14 @@ def run_domain_shortcut_control(
     eval_frames: Dict[str, pd.DataFrame],
     feature_sets: List[str] = None,
     max_train: int = 4000,
+    grayscale: bool = False,
 ) -> Dict:
     """Train morphology-free classifiers and report their held-out macro-F1.
 
     A high domain-only macro-F1 on ``balanced_test`` means the class labels are largely
     predictable from acquisition domain alone -- the dataset-confound made measurable.
+    With ``grayscale=True`` the features are computed on color-collapsed images, isolating
+    how much of the shortcut is color versus brightness/layout.
     """
     os.makedirs(out, exist_ok=True)
     feature_sets = feature_sets or ["color_moments", "thumbnail"]
@@ -130,6 +135,7 @@ def run_domain_shortcut_control(
 
     report = {
         "experiment": "domain-shortcut control (morphology-free baselines)",
+        "grayscale": bool(grayscale),
         "note": (
             "High macro-F1 here means class is predictable from acquisition domain (stain/"
             "scanner/background), not cell morphology. Compare against the full model's macro-F1."
@@ -141,12 +147,12 @@ def run_domain_shortcut_control(
 
     best = 0.0
     for fs in feature_sets:
-        x_train = extract_domain_features(train_df, fs, max_rows=max_train)
+        x_train = extract_domain_features(train_df, fs, max_rows=max_train, grayscale=grayscale)
         fs_report = {"n_features": int(x_train.shape[1]) if x_train.size else 0, "splits": {}}
         for split_name, split_df in eval_frames.items():
             if not len(split_df):
                 continue
-            x_eval = extract_domain_features(split_df, fs)
+            x_eval = extract_domain_features(split_df, fs, grayscale=grayscale)
             y_eval = split_df["cancer_label"].astype(int).to_numpy()
             metrics = _fit_eval(x_train, y_train[: len(x_train)], x_eval, y_eval, config.SEED)
             fs_report["splits"][split_name] = metrics

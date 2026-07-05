@@ -1537,7 +1537,7 @@ def build_dataloaders(config: Config):
     return bundle
 
 
-def cmd_domain_control(config, *, out, eval_splits, feature_sets, max_train):
+def cmd_domain_control(config, *, out, eval_splits, feature_sets, max_train, grayscale=False):
     """Quantify the dataset/domain confound with morphology-free baselines (see FIX.md)."""
     from src.domain_control import run_domain_shortcut_control
 
@@ -1557,16 +1557,30 @@ def cmd_domain_control(config, *, out, eval_splits, feature_sets, max_train):
         eval_frames=eval_frames,
         feature_sets=feature_sets,
         max_train=max_train,
+        grayscale=grayscale,
     )
-    print(f"domain-only best macro-F1: {report['best_domain_only_macro_f1']:.3f}")
+    print(f"domain-only best macro-F1{' (grayscale)' if grayscale else ''}: {report['best_domain_only_macro_f1']:.3f}")
     print(f"interpretation: {report['interpretation']}")
     print(f"wrote {report['report_path']}")
     return report
 
 
-def cmd_train(config):
+def cmd_train(config, *, out=None, grayscale_input=False, stain_robust_augment=False):
     from src.models import DiagnosticModel
     from src.train import Trainer
+
+    if out:
+        _set_results_dir(config, os.path.abspath(out))
+    # Source-robustness experiment knobs (see PAIRED_EXPERIMENTS_GUIDE.md).
+    if grayscale_input:
+        config.GRAYSCALE_INPUT = True
+    if stain_robust_augment:
+        config.STAIN_ROBUST_AUGMENT = True
+    _sync_config_class(config)
+    config.create_dirs()
+    if grayscale_input or stain_robust_augment:
+        print(f"[source-robustness] GRAYSCALE_INPUT={config.GRAYSCALE_INPUT} "
+              f"STAIN_ROBUST_AUGMENT={config.STAIN_ROBUST_AUGMENT}")
 
     bundle = build_dataloaders(config)
     model = DiagnosticModel(config, variant="full")
@@ -2817,7 +2831,15 @@ def cmd_external(config, checkpoint, path):
 def main():
     parser = argparse.ArgumentParser(description="Inverse AI Diagnoser pipeline")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("train")
+    p_train = sub.add_parser(
+        "train",
+        help="train the full model; --grayscale-input/--stain-robust-augment for source-robustness",
+    )
+    p_train.add_argument("--out", default=None, help="results directory (default: config RESULTS_DIR)")
+    p_train.add_argument("--grayscale-input", action="store_true",
+                         help="drop color on every split (source-robustness test)")
+    p_train.add_argument("--stain-robust-augment", action="store_true",
+                         help="aggressive color/stain augmentation on the train split")
     p_speed = sub.add_parser(
         "speed-test",
         help="real-data bounded epoch timing with optimized device/dataloader path",
@@ -3168,6 +3190,11 @@ def main():
         default=4000,
         help="cap on training images for feature extraction (0 = no cap)",
     )
+    p_domain.add_argument(
+        "--grayscale",
+        action="store_true",
+        help="compute the morphology-free features on color-collapsed images (isolates color vs brightness/layout)",
+    )
     default_checkpoint = os.path.join(
         Config.BASE_DIR, "results_v5", "models", "best_model.pth"
     )
@@ -3509,7 +3536,12 @@ def main():
         dump_run_config({"command": args.command})
 
     if args.command == "train":
-        cmd_train(config)
+        cmd_train(
+            config,
+            out=args.out,
+            grayscale_input=args.grayscale_input,
+            stain_robust_augment=args.stain_robust_augment,
+        )
     elif args.command == "speed-test":
         cmd_speed_test(
             config,
@@ -3630,6 +3662,7 @@ def main():
             eval_splits=args.eval_splits,
             feature_sets=args.feature_sets,
             max_train=args.max_train,
+            grayscale=args.grayscale,
         )
     elif args.command == "paper-c2-ablation":
         cmd_paper_c2_ablation(
