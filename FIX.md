@@ -1,5 +1,15 @@
 # FIX.md — Resolving the dataset / domain-shortcut confound
 
+> **RESULT (measured).** Tier 1 was run on a machine with all three datasets
+> (`results_domain_control/domain_control_report.json`). Morphology-free classifiers on the
+> balanced test set ($n{=}25/94/25$) reached **macro-F1 0.96 (color moments) and 0.99 (8×8
+> thumbnail)** — at or above the full model's 0.87–0.94. Conclusion: the forward accuracy is
+> largely a **domain shortcut** (each class dominated by a distinct source: Healthy≈bone-marrow,
+> ALL=C-NMC, MDS=MDS-set). The paper was **pivoted** to an honest source-audited *evaluation
+> protocol + cautionary finding* rather than a high-accuracy classifier. Remaining real fix for
+> a morphology claim: multi-source / leave-one-source-out data (Tier 3).
+
+
 The most serious limitation of ECHO is that the three evaluated classes come from three
 distinct datasets (Healthy = Matek-19, ALL = C-NMC, MDS = bone-marrow), so **class is
 perfectly confounded with acquisition source** (scanner, stain, magnification, specimen type).
