@@ -192,3 +192,39 @@ def test_leakage_audit_flags_subtype_derived_labels():
     assert audit["tasks"]["severity"]["derived_from_subtype"] is True
     assert audit["tasks"]["prognosis"]["derived_from_subtype"] is True
     assert audit["tasks"]["hema_stage"]["derived_from_subtype"] is False
+
+
+def test_grayscale_input_flag_drops_color():
+    # Domain-confound suppressor: with GRAYSCALE_INPUT the loader must strip color on every
+    # split so the model cannot separate classes by stain color (FIX.md Tier 2).
+    import numpy as np
+    from PIL import Image
+    from src.data import CellDataset
+
+    scratch = os.path.join(os.path.dirname(__file__), "_tmp_cell.png")
+    Image.new("RGB", (40, 40), (200, 40, 40)).save(scratch)  # strongly colored
+    try:
+        row = pd.DataFrame({"image_path": [scratch], "source": ["unit"]}).iloc[0]
+
+        cfg_on = _config()
+        cfg_on.IMAGE_SIZE = 32
+        cfg_on.GRAYSCALE_INPUT = True
+        gray = np.asarray(CellDataset(pd.DataFrame([row]), cfg_on, augment=False)._prefix_image(row)).astype(int)
+        assert (gray[..., 0] == gray[..., 1]).all() and (gray[..., 1] == gray[..., 2]).all()
+
+        cfg_off = _config()
+        cfg_off.IMAGE_SIZE = 32
+        cfg_off.GRAYSCALE_INPUT = False
+        color = np.asarray(CellDataset(pd.DataFrame([row]), cfg_off, augment=False)._prefix_image(row)).astype(int)
+        assert not ((color[..., 0] == color[..., 1]).all() and (color[..., 1] == color[..., 2]).all())
+    finally:
+        if os.path.exists(scratch):
+            os.remove(scratch)
+
+
+def test_domain_control_detects_and_rejects_shortcut():
+    # The morphology-free control must flag a shortcut when class is tied to a color offset and
+    # must NOT flag one when features carry no class signal (FIX.md Tier 1).
+    from src.domain_control import demo
+
+    demo()

@@ -1537,6 +1537,33 @@ def build_dataloaders(config: Config):
     return bundle
 
 
+def cmd_domain_control(config, *, out, eval_splits, feature_sets, max_train):
+    """Quantify the dataset/domain confound with morphology-free baselines (see FIX.md)."""
+    from src.domain_control import run_domain_shortcut_control
+
+    _set_results_dir(config, os.path.abspath(out))
+    config.create_dirs()
+    splits = build_split_dataframes(config)
+    train_df = splits["train"].reset_index(drop=True)
+    eval_frames = {
+        name: splits[name].reset_index(drop=True)
+        for name in eval_splits
+        if name in splits and len(splits[name])
+    }
+    report = run_domain_shortcut_control(
+        config,
+        out=os.path.abspath(out),
+        train_df=train_df,
+        eval_frames=eval_frames,
+        feature_sets=feature_sets,
+        max_train=max_train,
+    )
+    print(f"domain-only best macro-F1: {report['best_domain_only_macro_f1']:.3f}")
+    print(f"interpretation: {report['interpretation']}")
+    print(f"wrote {report['report_path']}")
+    return report
+
+
 def cmd_train(config):
     from src.models import DiagnosticModel
     from src.train import Trainer
@@ -3113,6 +3140,34 @@ def main():
         default=4,
         help="number of parent directories inspected by the forbidden path-structure probe",
     )
+    p_domain = sub.add_parser(
+        "domain-control",
+        help="train morphology-free (color/thumbnail/blur) baselines to quantify the dataset confound",
+    )
+    p_domain.add_argument(
+        "--out",
+        default=os.path.join(Config.BASE_DIR, "results_domain_control"),
+        help="directory for domain_control_report.json",
+    )
+    p_domain.add_argument(
+        "--eval-splits",
+        nargs="+",
+        default=["balanced_test", "test"],
+        help="held-out splits to score with the morphology-free baselines",
+    )
+    p_domain.add_argument(
+        "--feature-sets",
+        nargs="+",
+        choices=list(("color_moments", "thumbnail", "blur")),
+        default=["color_moments", "thumbnail"],
+        help="which morphology-free feature sets to probe",
+    )
+    p_domain.add_argument(
+        "--max-train",
+        type=int,
+        default=4000,
+        help="cap on training images for feature extraction (0 = no cap)",
+    )
     default_checkpoint = os.path.join(
         Config.BASE_DIR, "results_v5", "models", "best_model.pth"
     )
@@ -3567,6 +3622,14 @@ def main():
             risk_threshold=args.risk_threshold,
             chance_margin=args.chance_margin,
             path_depth=args.path_depth,
+        )
+    elif args.command == "domain-control":
+        cmd_domain_control(
+            config,
+            out=args.out,
+            eval_splits=args.eval_splits,
+            feature_sets=args.feature_sets,
+            max_train=args.max_train,
         )
     elif args.command == "paper-c2-ablation":
         cmd_paper_c2_ablation(

@@ -88,6 +88,14 @@ class Config:
     IMAGE_SIZE = 224
     IN_CHANNELS = 3
 
+    # Domain-shortcut suppressors (dataset-confound controls; see FIX.md).
+    # STAIN_ROBUST_AUGMENT: aggressive color/stain augmentation on the train split so raw
+    #   stain color is not discriminative. GRAYSCALE_INPUT: drop color entirely on every split
+    #   (train and eval). Both default off to preserve the reported pipeline; enable to retrain a
+    #   color/stain-invariant model and check whether forward accuracy survives.
+    STAIN_ROBUST_AUGMENT = False
+    GRAYSCALE_INPUT = False
+
     MATEK_CLASSES = [
         "BAS",
         "EBO",

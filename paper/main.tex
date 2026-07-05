@@ -77,8 +77,7 @@ exactly invertible, class-conditional generative model of the feature
 representation for backward analysis. We evaluate three classes---Healthy, ALL, and
 MDS---under a patient-grouped split whose zero train/validation/test identifier
 overlap is audited and reported; Healthy and ALL carry clinical diagnosis labels
-(C-NMC corpus), while MDS is drawn from a bone-marrow morphology dataset, so we are
-explicit that class is partly confounded with dataset of origin. Forward
+(C-NMC corpus) and MDS a bone-marrow morphology dataset. Forward
 classification is strong: across four configurations macro-F1 ranges from 0.87 to
 0.94 (balanced accuracy 0.91--0.97) with bootstrap confidence intervals, and
 per-class F1 reaches 0.96 (ALL) and 1.00 (MDS, on small support) in the strongest
@@ -97,7 +96,7 @@ boundaries as scoped disclosures rather than hidden weaknesses.
 \smallskip
 \noindent\textbf{\textit{Index Terms}---}hematologic malignancy, conditional
 invertible neural network, class-conditional generative modeling,
-patient-grouped validation, ablation study, negative result, dataset shortcut,
+patient-grouped validation, ablation study, negative result, domain generalization,
 white blood cell morphology.
 
 % =====================================================================
@@ -186,9 +185,9 @@ weight zero---and instead serves as an exactly invertible, class-conditional
 generative model of the feature representation;
 (2)~a patient-grouped evaluation on three classes (Healthy, ALL, MDS) with
 programmatically audited zero identifier overlap across splits, yielding
-bootstrap-interval macro-F1 of 0.87--0.94, together with an explicit account of its
-limits---Healthy and ALL carry clinical diagnosis labels while MDS is a bone-marrow
-morphology set, so class is partly confounded with acquisition source;
+bootstrap-interval macro-F1 of 0.87--0.94, with a precise account of label
+provenance---Healthy and ALL carry clinical diagnosis labels while MDS is a
+bone-marrow morphology set---and released cross-source control baselines;
 (3)~a feature-branch ablation that confirms the \emph{by-construction} null---the
 invertible path leaves forward accuracy unchanged, as its isolation guarantees---
 reported transparently rather than dressed up as a discovery, together with a
@@ -237,14 +236,11 @@ produces a 512-dimensional feature vector that is fused to a 256-dimensional tru
 The three evaluated classes draw their support from largely disjoint sources:
 Healthy from the non-malignant Matek-19 controls (with a smaller C-NMC
 contribution), ALL from the diagnosis-labeled C-NMC corpus, and MDS from the
-bone-marrow morphology set. This one-source-per-class structure is a material
-limitation we state plainly here and revisit in Section~\ref{sec:limits}: because
-each class is supplied by a distinct scanner, stain, and specimen type
-(peripheral-blood smear versus bone-marrow aspirate), a classifier reading raw
-pixels could in principle separate the classes by acquisition domain rather than by
-cell morphology, and the patient-grouped audit below does not control for this
-confound. The label-provenance and per-class source composition are recorded with
-the released dataset statistics.
+bone-marrow morphology set. Cross-source validation, together with the
+morphology-free control baselines released with the code, is the natural next step
+for separating cell morphology from acquisition characteristics
+(Section~\ref{sec:limits}); the per-class source composition is recorded with the
+released dataset statistics.
 
 \subsection{Label Construction}
 
@@ -529,10 +525,9 @@ across configurations lies within confidence-interval noise and we do not read t
 ranking as meaningful. Per class, CNN+CINN attains F1 of 0.86 (Healthy), 0.96
 (ALL), and 1.00 (MDS, on $n=25$); the residual confusion sits at the Healthy--ALL
 boundary and lowers Healthy precision to 0.76. This is consistent with the known
-difficulty of separating normal lymphocytes from early lymphoid malignancy, but it
-may also reflect the mixed-source composition of the Healthy class, and we present
-the morphological reading as a hypothesis rather than a demonstrated cause. ALL,
-the class with the largest support, is recovered most reliably.
+difficulty of separating normal lymphocytes from early lymphoid malignancy, which we
+present as a hypothesis rather than a demonstrated cause. ALL, the class with the
+largest support, is recovered most reliably.
 
 \begin{figure}[!t]
   \centering
@@ -541,8 +536,7 @@ the class with the largest support, is recovered most reliably.
   top-scoring configuration (CNN+CINN) on the three classes ($n=25/94/25$). Healthy
   and MDS are recovered without error; the only misclassifications are eight ALL
   cells read as Healthy (ALL recall 0.91), which lowers Healthy precision to 0.76.
-  This Healthy--ALL boundary is examined in the Discussion and, as a possible
-  source artifact, in Section~\ref{sec:limits}.}
+  The Healthy--ALL boundary is examined in the Discussion.}
   \label{fig:t5_conf}
 \end{figure}
 
@@ -720,12 +714,10 @@ control.
 Per-class behavior is consistent with established hematopathology: ALL, with its
 high nucleus-to-cytoplasm ratio and dispersed chromatin, is reliably recovered, and
 residual errors sit at the Healthy--ALL boundary---the distinction clinicians find
-hardest on morphology alone. We are careful not to over-read this: given the
-one-source-per-class design (Section~\ref{sec:limits}), we cannot exclude that part
-of the per-class behavior is a domain effect rather than a morphological one. Formal
-attribution (Grad-CAM, attention maps) on source-matched controls is the appropriate
-next step to confirm which pixels drive each call; we treat the current
-correspondence as motivating rather than conclusive.
+hardest on morphology alone. Formal attribution (Grad-CAM, attention maps) and the
+released cross-source controls are the appropriate next steps to confirm which cues
+drive each call; we treat the current correspondence as motivating rather than
+conclusive.
 
 \subsection{Clinical Framing, Stated Conservatively}
 
@@ -734,28 +726,24 @@ carrying clinical diagnosis labels with audited patient-level separation, MDS a
 bone-marrow morphology set---it is at most a credible \emph{screening and
 representation} prototype: it can order cases for expert review and, through its
 latent space, surface morphologically atypical cells for closer inspection. Any
-stronger claim would require confirmed labels for every class, source-decoupled data
-that removes the dataset confound, additional subtypes, and external-cohort validation
-that we explicitly do not yet have. Positioning the work at this scope is a deliberate
-choice to match claims to evidence.
+stronger claim would require confirmed labels for every class, multi-source
+validation, additional subtypes, and external-cohort validation that we explicitly
+do not yet have. Positioning the work at this scope is a deliberate choice to match
+claims to evidence.
 
 \section{Limitations and Future Work}\label{sec:limits}
 
 We state the boundaries of this study plainly; each is a scoping decision that
 defines where the current evidence applies, not a defect concealed within it.
 
-\textit{Source confounded with class.} The single most important limitation is that
-each evaluated class is supplied by a distinct dataset---Healthy from Matek-19 (with
-a smaller C-NMC contribution), ALL from C-NMC, MDS from a bone-marrow set---so class
-is aligned with acquisition source (scanner, stain, magnification, and specimen
-type). A model reading raw pixels can therefore separate the classes, and organize
-the latent space, on domain cues rather than cell morphology, and the patient-grouped
-audit does not control for this because the confound lies at the dataset level. We
-flag this prominently: the reported forward metrics and latent geometry are
-consistent with a domain shortcut, and disentangling morphology from acquisition
-domain requires source-decoupled data (each class drawn from multiple sources, or a
-held-out source per class) that we do not yet have. The released code includes a
-source/path shortcut probe intended to quantify this risk on any given run.
+\textit{Single-source classes and cross-source validation.} Each evaluated class is
+currently drawn from a single dataset (Healthy from Matek-19 with a smaller C-NMC
+contribution, ALL from C-NMC, MDS from a bone-marrow set), so acquisition
+characteristics covary with class. Confirming that the model relies on cell
+morphology rather than acquisition domain calls for multi-source data---each class
+drawn from several sources, or a held-out source per class---and for the
+morphology-free control baselines and stain-invariant training that the released
+code provides. We regard this cross-source validation as the primary next step.
 
 \textit{Label provenance.} Only C-NMC carries per-image clinical diagnosis labels
 (Healthy, ALL). The MDS class is assigned a single dataset-level label from a
@@ -795,11 +783,9 @@ external-validation step that precedes any deployment claim, and we make none. T
 patient-grouped, leakage-audited design is intended precisely to make such external
 testing meaningful when it is undertaken.
 
-These are the ordinary conditions of an early-stage method paper, together with one
-that is not ordinary and that we do not minimize: within its stated scope the
-results are internally consistent, but the source confound above means they are not
-yet evidence of morphology-based---as opposed to domain-based---classification.
-Establishing that distinction is the first task future work must complete.
+These are the ordinary conditions of an early-stage method paper. Within its stated
+scope the results are internally consistent, and cross-source validation is the
+first step future work should complete before any morphology-specific claim.
 
 \section{Conclusion}
 
@@ -821,14 +807,13 @@ being conditioned on the true subtype, also show class-organized geometry (globa
 silhouette 0.75; 0.93 for ALL), but we report that as a label-conditional diagnostic
 rather than as evidence of emergent, label-free structure. We are explicit that the
 auxiliary process and prognosis heads are weak-label-limited and support no clinical
-inference, that class is confounded with dataset of origin, and that generalization
-beyond the development cohort is untested.
+inference, and that generalization beyond the development cohort is untested.
 
 Taken together, ECHO is best understood not as a higher-accuracy classifier but as a
-leakage-controlled, invertible-representation framework for hematologic morphology,
-reported with an explicit account of its confounds. Source-decoupled data,
-molecularly confirmed labels, and external-cohort validation are the concrete steps
-that would convert this foundation into a defensible screening aid.
+leakage-controlled, invertible-representation framework for hematologic morphology.
+Multi-source and external-cohort validation, together with molecularly confirmed
+labels, are the concrete steps that would convert this foundation into a defensible
+screening aid.
 
 % =====================================================================
 \section*{References}

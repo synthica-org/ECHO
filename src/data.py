@@ -795,6 +795,16 @@ class CellDataset(Dataset):
         self.homologator = homologator
         import torchvision.transforms as transforms
 
+        # Domain-shortcut suppressor: when STAIN_ROBUST_AUGMENT is on, jitter color/stain hard
+        # and drop color often so the model cannot lean on the acquisition stain signature
+        # (each class comes from a distinct source). See FIX.md / GRAYSCALE_INPUT.
+        stain_robust = bool(getattr(config, "STAIN_ROBUST_AUGMENT", False))
+        jitter = (
+            transforms.ColorJitter(brightness=0.5, contrast=0.5, saturation=0.5, hue=0.3)
+            if stain_robust
+            else transforms.ColorJitter(brightness=0.3, contrast=0.3, saturation=0.2, hue=0.1)
+        )
+        gray_p = 0.30 if stain_robust else 0.05
         if augment:
             self.prefix = transforms.Resize(
                 (config.IMAGE_SIZE + 16, config.IMAGE_SIZE + 16)
@@ -805,11 +815,9 @@ class CellDataset(Dataset):
                     transforms.RandomHorizontalFlip(0.5),
                     transforms.RandomVerticalFlip(0.3),
                     transforms.RandomRotation(30),
-                    transforms.ColorJitter(
-                        brightness=0.3, contrast=0.3, saturation=0.2, hue=0.1
-                    ),
+                    jitter,
                     transforms.RandomAffine(degrees=0, translate=(0.1, 0.1)),
-                    transforms.RandomGrayscale(p=0.05),
+                    transforms.RandomGrayscale(p=gray_p),
                     transforms.ToTensor(),
                     transforms.Normalize(IMAGENET_MEAN, IMAGENET_STD),
                     transforms.RandomErasing(p=0.2, scale=(0.02, 0.15)),
@@ -832,6 +840,11 @@ class CellDataset(Dataset):
             arr = np.asarray(image, dtype=np.float32) / 255.0
             arr = self.homologator.transform_rgb(arr, row["source"])
             image = Image.fromarray((np.clip(arr, 0.0, 1.0) * 255).astype(np.uint8))
+        # Domain-shortcut suppressor: drop color on every split so the model cannot separate
+        # classes by stain color (each class is drawn from a distinct source). Kept 3-channel
+        # so the ImageNet-pretrained encoder input shape is unchanged. See FIX.md.
+        if bool(getattr(self.config, "GRAYSCALE_INPUT", False)):
+            image = image.convert("L").convert("RGB")
         return self.prefix(image)
 
     def __len__(self):
