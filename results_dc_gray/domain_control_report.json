@@ -1,0 +1,76 @@
+{
+  "experiment": "domain-shortcut control (morphology-free baselines)",
+  "grayscale": true,
+  "note": "High macro-F1 here means class is predictable from acquisition domain (stain/scanner/background), not cell morphology. Compare against the full model's macro-F1.",
+  "n_train": 39448,
+  "feature_sets": {
+    "color_moments": {
+      "n_features": 15,
+      "splits": {
+        "balanced_test": {
+          "logreg": {
+            "macro_f1": 0.8130341880341881,
+            "balanced_accuracy": 0.8133333333333335,
+            "accuracy": 0.9027777777777778
+          },
+          "random_forest": {
+            "macro_f1": 0.738639719453673,
+            "balanced_accuracy": 0.7940425531914893,
+            "accuracy": 0.75
+          }
+        }
+      }
+    },
+    "thumbnail": {
+      "n_features": 192,
+      "splits": {
+        "balanced_test": {
+          "logreg": {
+            "macro_f1": 0.9465811965811964,
+            "balanced_accuracy": 0.9466666666666667,
+            "accuracy": 0.9722222222222222
+          },
+          "random_forest": {
+            "macro_f1": 0.6647214441332089,
+            "balanced_accuracy": 0.7373049645390072,
+            "accuracy": 0.6388888888888888
+          }
+        }
+      }
+    }
+  },
+  "source_composition_by_class": [
+    {
+      "cancer_label": 0,
+      "source": "bone_marrow",
+      "n_images": 29872
+    },
+    {
+      "cancer_label": 0,
+      "source": "matek19",
+      "n_images": 2607
+    },
+    {
+      "cancer_label": 0,
+      "source": "cnmc",
+      "n_images": 1347
+    },
+    {
+      "cancer_label": 1,
+      "source": "cnmc",
+      "n_images": 1229
+    },
+    {
+      "cancer_label": 2,
+      "source": "mds_bone_marrow",
+      "n_images": 4379
+    },
+    {
+      "cancer_label": 2,
+      "source": "matek19",
+      "n_images": 14
+    }
+  ],
+  "best_domain_only_macro_f1": 0.9465811965811964,
+  "interpretation": "domain shortcut is sufficient to explain most of the accuracy"
+}

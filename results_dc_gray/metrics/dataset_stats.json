@@ -1,0 +1,455 @@
+{
+  "classes": [
+    "Healthy",
+    "ALL",
+    "MDS"
+  ],
+  "balanced_eval_policy": {
+    "unit": "patient",
+    "max_images_per_patient": 20,
+    "max_patients_per_class": 60,
+    "min_images_per_class": 25
+  },
+  "label_provenance_policy": {
+    "direct_diagnosis_label_sources": [
+      "diagnosis",
+      "clinical",
+      "clinical_diagnosis",
+      "pathology",
+      "molecular",
+      "controlled_clinical_diagnosis"
+    ],
+    "weak_label_sources": [
+      "morphology"
+    ],
+    "clinical_claim_rule": "Strong diagnosis conclusions require direct-diagnosis evaluation support for every reported class; morphology rows are weak-label evidence and should not be used alone for clinical diagnosis claims."
+  },
+  "leakage_checks": {
+    "patient_id_overlap_train_val_test": {
+      "train_vs_val": 0,
+      "train_vs_test": 0,
+      "val_vs_test": 0
+    },
+    "image_path_overlap_train_val_test": {
+      "train_vs_val": 0,
+      "train_vs_test": 0,
+      "val_vs_test": 0
+    },
+    "balanced_eval_overlap_with_train_val": {
+      "patient_id": {
+        "train_vs_val": 0,
+        "train_vs_balanced_test": 0,
+        "val_vs_balanced_test": 0
+      },
+      "image_path": {
+        "train_vs_val": 0,
+        "train_vs_balanced_test": 0,
+        "val_vs_balanced_test": 0
+      }
+    }
+  },
+  "clinical_claim_readiness": {
+    "direct_diagnosis_eval_split": "diagnosis_balanced_test",
+    "minimum_direct_patients_or_groups_per_class": 5,
+    "all_classes_direct_diagnosis_ready": false,
+    "ready_classes": [
+      "MDS"
+    ],
+    "not_ready_classes": [
+      "Healthy",
+      "ALL"
+    ],
+    "by_class": {
+      "Healthy": {
+        "direct_eval_images": 38,
+        "direct_eval_patients_or_groups": 2,
+        "meets_minimum": false
+      },
+      "ALL": {
+        "direct_eval_images": 40,
+        "direct_eval_patients_or_groups": 2,
+        "meets_minimum": false
+      },
+      "MDS": {
+        "direct_eval_images": 25,
+        "direct_eval_patients_or_groups": 25,
+        "meets_minimum": true
+      }
+    }
+  },
+  "label_independence_audit": {
+    "subtype_column": "cancer_label",
+    "n_rows": 85877,
+    "zero_entropy_threshold_bits": 1e-06,
+    "entropy_units": "bits",
+    "tasks": {
+      "severity": {
+        "column": "severity",
+        "available": true,
+        "conditional_entropy_bits": 0.0,
+        "n_aux_classes_observed": 3,
+        "derived_from_subtype": true,
+        "reason": "computed from cancer_label in src/labels.py",
+        "eligible_for_contribution_claim": false
+      },
+      "prognosis": {
+        "column": "prognosis",
+        "available": true,
+        "conditional_entropy_bits": 0.0,
+        "n_aux_classes_observed": 2,
+        "derived_from_subtype": true,
+        "reason": "computed from cancer_label in src/labels.py",
+        "eligible_for_contribution_claim": false
+      },
+      "hema_stage": {
+        "column": "hema_stage",
+        "available": true,
+        "conditional_entropy_bits": 0.005682,
+        "n_aux_classes_observed": 3,
+        "derived_from_subtype": false,
+        "reason": "H(aux|subtype) > 0: carries information beyond subtype",
+        "eligible_for_contribution_claim": true
+      },
+      "bmp": {
+        "column": "bmp_label",
+        "available": true,
+        "conditional_entropy_bits": 0.0,
+        "n_aux_classes_observed": 3,
+        "derived_from_subtype": true,
+        "reason": "H(aux|subtype) ~= 0: subtype relabeled",
+        "eligible_for_contribution_claim": false
+      }
+    },
+    "eligible_tasks": [
+      "hema_stage"
+    ]
+  },
+  "splits": {
+    "train": {
+      "n_images": 39448,
+      "n_patients": 36889,
+      "patient_id_coverage": 0.06530115595213952,
+      "n_classes_present": 3,
+      "class_counts": {
+        "Healthy": 33826,
+        "ALL": 1229,
+        "MDS": 4393
+      },
+      "cell_type_counts": {
+        "NGS": 32718,
+        "EBO": 4393,
+        "LYA": 1229,
+        "LYT": 708,
+        "MON": 309,
+        "EOS": 64,
+        "NGB": 27
+      },
+      "source_counts": {
+        "bone_marrow": 29872,
+        "mds_bone_marrow": 4379,
+        "matek19": 2621,
+        "cnmc": 2576
+      },
+      "label_source_counts": {
+        "morphology": 32493,
+        "diagnosis": 6955
+      },
+      "label_source_counts_by_class": {
+        "Healthy": {
+          "morphology": 32479,
+          "diagnosis": 1347
+        },
+        "ALL": {
+          "diagnosis": 1229
+        },
+        "MDS": {
+          "diagnosis": 4379,
+          "morphology": 14
+        }
+      },
+      "direct_diagnosis_counts_by_class": {
+        "Healthy": {
+          "images": 1347,
+          "patients_or_groups": 8
+        },
+        "ALL": {
+          "images": 1229,
+          "patients_or_groups": 9
+        },
+        "MDS": {
+          "images": 4379,
+          "patients_or_groups": 4379
+        }
+      }
+    },
+    "val": {
+      "n_images": 8608,
+      "n_patients": 7905,
+      "patient_id_coverage": 0.08201672862453531,
+      "n_classes_present": 3,
+      "class_counts": {
+        "Healthy": 7270,
+        "ALL": 379,
+        "MDS": 959
+      },
+      "cell_type_counts": {
+        "NGS": 7049,
+        "EBO": 959,
+        "LYA": 379,
+        "LYT": 123,
+        "MON": 74,
+        "EOS": 23,
+        "NGB": 1
+      },
+      "source_counts": {
+        "bone_marrow": 6382,
+        "mds_bone_marrow": 955,
+        "cnmc": 706,
+        "matek19": 565
+      },
+      "label_source_counts": {
+        "morphology": 6947,
+        "diagnosis": 1661
+      },
+      "label_source_counts_by_class": {
+        "Healthy": {
+          "morphology": 6943,
+          "diagnosis": 327
+        },
+        "ALL": {
+          "diagnosis": 379
+        },
+        "MDS": {
+          "diagnosis": 955,
+          "morphology": 4
+        }
+      },
+      "direct_diagnosis_counts_by_class": {
+        "Healthy": {
+          "images": 327,
+          "patients_or_groups": 1
+        },
+        "ALL": {
+          "images": 379,
+          "patients_or_groups": 2
+        },
+        "MDS": {
+          "images": 955,
+          "patients_or_groups": 955
+        }
+      }
+    },
+    "test": {
+      "n_images": 32762,
+      "n_patients": 31620,
+      "patient_id_coverage": 0.035071118979305295,
+      "n_classes_present": 3,
+      "class_counts": {
+        "Healthy": 27981,
+        "ALL": 1103,
+        "MDS": 3678
+      },
+      "cell_type_counts": {
+        "NGS": 27084,
+        "EBO": 3678,
+        "LYA": 1103,
+        "LYT": 545,
+        "MON": 273,
+        "EOS": 67,
+        "NGB": 12
+      },
+      "source_counts": {
+        "bone_marrow": 25756,
+        "mds_bone_marrow": 3663,
+        "matek19": 2194,
+        "cnmc": 1149
+      },
+      "label_source_counts": {
+        "morphology": 27950,
+        "diagnosis": 4812
+      },
+      "label_source_counts_by_class": {
+        "Healthy": {
+          "morphology": 27935,
+          "diagnosis": 46
+        },
+        "ALL": {
+          "diagnosis": 1103
+        },
+        "MDS": {
+          "diagnosis": 3663,
+          "morphology": 15
+        }
+      },
+      "direct_diagnosis_counts_by_class": {
+        "Healthy": {
+          "images": 46,
+          "patients_or_groups": 2
+        },
+        "ALL": {
+          "images": 1103,
+          "patients_or_groups": 5
+        },
+        "MDS": {
+          "images": 3663,
+          "patients_or_groups": 3663
+        }
+      }
+    },
+    "balanced_test": {
+      "n_images": 144,
+      "n_patients": 55,
+      "patient_id_coverage": 0.6527777777777778,
+      "n_classes_present": 3,
+      "class_counts": {
+        "Healthy": 25,
+        "ALL": 94,
+        "MDS": 25
+      },
+      "cell_type_counts": {
+        "LYA": 94,
+        "EBO": 25,
+        "NGS": 24,
+        "LYT": 1
+      },
+      "source_counts": {
+        "cnmc": 94,
+        "mds_bone_marrow": 25,
+        "bone_marrow": 24,
+        "matek19": 1
+      },
+      "warnings": [
+        "Healthy: patient-balanced eval yielded 5 patients/groups and fewer than 25 images; fell back to image-level sampling with 25 test images.",
+        "MDS: patient-balanced eval yielded 5 patients/groups and fewer than 25 images; fell back to image-level sampling with 25 test images."
+      ],
+      "label_source_counts": {
+        "diagnosis": 119,
+        "morphology": 25
+      },
+      "label_source_counts_by_class": {
+        "Healthy": {
+          "morphology": 25
+        },
+        "ALL": {
+          "diagnosis": 94
+        },
+        "MDS": {
+          "diagnosis": 25
+        }
+      },
+      "direct_diagnosis_counts_by_class": {
+        "Healthy": {
+          "images": 0,
+          "patients_or_groups": 0
+        },
+        "ALL": {
+          "images": 94,
+          "patients_or_groups": 5
+        },
+        "MDS": {
+          "images": 25,
+          "patients_or_groups": 25
+        }
+      }
+    },
+    "diagnosis_test": {
+      "n_images": 4812,
+      "n_patients": 3670,
+      "patient_id_coverage": 0.2387780548628429,
+      "n_classes_present": 3,
+      "class_counts": {
+        "Healthy": 46,
+        "ALL": 1103,
+        "MDS": 3663
+      },
+      "cell_type_counts": {
+        "EBO": 3663,
+        "LYA": 1103,
+        "NGS": 46
+      },
+      "source_counts": {
+        "mds_bone_marrow": 3663,
+        "cnmc": 1149
+      },
+      "label_source_counts": {
+        "diagnosis": 4812
+      },
+      "label_source_counts_by_class": {
+        "Healthy": {
+          "diagnosis": 46
+        },
+        "ALL": {
+          "diagnosis": 1103
+        },
+        "MDS": {
+          "diagnosis": 3663
+        }
+      },
+      "direct_diagnosis_counts_by_class": {
+        "Healthy": {
+          "images": 46,
+          "patients_or_groups": 2
+        },
+        "ALL": {
+          "images": 1103,
+          "patients_or_groups": 5
+        },
+        "MDS": {
+          "images": 3663,
+          "patients_or_groups": 3663
+        }
+      }
+    },
+    "diagnosis_balanced_test": {
+      "n_images": 103,
+      "n_patients": 29,
+      "patient_id_coverage": 0.7572815533980582,
+      "n_classes_present": 3,
+      "class_counts": {
+        "Healthy": 38,
+        "ALL": 40,
+        "MDS": 25
+      },
+      "cell_type_counts": {
+        "LYA": 40,
+        "NGS": 38,
+        "EBO": 25
+      },
+      "source_counts": {
+        "cnmc": 78,
+        "mds_bone_marrow": 25
+      },
+      "warnings": [
+        "MDS: patient-balanced eval yielded 2 patients/groups and fewer than 25 images; fell back to image-level sampling with 25 test images."
+      ],
+      "label_source_counts": {
+        "diagnosis": 103
+      },
+      "label_source_counts_by_class": {
+        "Healthy": {
+          "diagnosis": 38
+        },
+        "ALL": {
+          "diagnosis": 40
+        },
+        "MDS": {
+          "diagnosis": 25
+        }
+      },
+      "direct_diagnosis_counts_by_class": {
+        "Healthy": {
+          "images": 38,
+          "patients_or_groups": 2
+        },
+        "ALL": {
+          "images": 40,
+          "patients_or_groups": 2
+        },
+        "MDS": {
+          "images": 25,
+          "patients_or_groups": 25
+        }
+      }
+    }
+  }
+}
