@@ -8,6 +8,14 @@
 > ALL=C-NMC, MDS=MDS-set). The paper was **pivoted** to an honest source-audited *evaluation
 > protocol + cautionary finding* rather than a high-accuracy classifier. Remaining real fix for
 > a morphology claim: multi-source / leave-one-source-out data (Tier 3).
+>
+> **Grayscale follow-up (measured):** removing color barely helps the shortcut — best macro-F1
+> falls only 0.99 → **0.95** (`results_dc_gray`), because sources also differ in
+> brightness/resolution/layout. So it is NOT a stain-color artifact a normalizer would fix.
+> Paired *model* runs (color/grayscale `run.py train`) did **not** complete on the collaborator
+> machine (`results_model_color` has no `final_summary.json`); the model-vs-shortcut comparison
+> in the paper stays "indicative, not paired" until those ~2 h GPU runs finish
+> (see `PAIRED_EXPERIMENTS_GUIDE.md`).
 
 
 The most serious limitation of ECHO is that the three evaluated classes come from three
