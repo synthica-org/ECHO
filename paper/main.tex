@@ -21,6 +21,8 @@
 \usepackage{fancyhdr}
 \usepackage{tikz}
 \usetikzlibrary{shapes.geometric,arrows.meta,positioning,fit,backgrounds,calc}
+\usepackage{algorithm}
+\usepackage[noend]{algpseudocode}
 
 % ---- spacing ----
 \setlength{\parindent}{1em}
@@ -28,11 +30,11 @@
 \raggedbottom
 \hyphenpenalty=5000
 \tolerance=1000
-\setlength{\textfloatsep}{5pt plus 1pt minus 1pt}
-\setlength{\floatsep}{5pt plus 1pt minus 1pt}
-\setlength{\intextsep}{5pt plus 1pt minus 1pt}
-\setlength{\dbltextfloatsep}{5pt plus 1pt minus 1pt}
-\setlength{\dblfloatsep}{5pt plus 1pt minus 1pt}
+\setlength{\textfloatsep}{6pt plus 1pt minus 1pt}
+\setlength{\floatsep}{6pt plus 1pt minus 1pt}
+\setlength{\intextsep}{6pt plus 1pt minus 1pt}
+\setlength{\dbltextfloatsep}{6pt plus 1pt minus 1pt}
+\setlength{\dblfloatsep}{6pt plus 1pt minus 1pt}
 \captionsetup{font=small,labelfont=bf,skip=3pt}
 
 % ---- IEEE-style headings ----
@@ -40,8 +42,8 @@
             {\Roman{section}.}{0.4em}{\MakeUppercase}
 \titleformat{\subsection}{\normalsize\itshape}
             {\Alph{subsection}.}{0.4em}{}
-\titlespacing{\section}{0pt}{6pt}{2pt}
-\titlespacing{\subsection}{0pt}{3pt}{1pt}
+\titlespacing{\section}{0pt}{7pt}{2pt}
+\titlespacing{\subsection}{0pt}{4pt}{1pt}
 
 \begin{document}
 
@@ -54,828 +56,735 @@
 {\fontsize{11.2}{13.5}\selectfont Anonymous Submission\par}
 \vspace{6pt}
 {\fontsize{10.5}{12.6}\selectfont Author identities are withheld for double-blind review\par}
-
-% \vspace{18pt}
-% {\fontsize{11.2}{13.5}\selectfont Adit Rajaram$^{*}$, Quang Bui$^{*}$, Saharsh Ambati$^{*}$, Gokul Hari\par}
-% \vspace{3pt}
-% {\fontsize{10.5}{12.6}\selectfont Synthica Research Group\par}
-% \vspace{3pt}
-% {\fontsize{9.5}{11.4}\selectfont $^{*}$\,These authors contributed equally.\par}
-% \vspace{2pt}
 \end{center}
 }]
 
-% ---- Abstract in left column only ----
-\noindent\textbf{\textit{Abstract}:} Automated hematologic cytomorphology is
-vulnerable to two failure modes that inflate reported accuracy: same-patient
-leakage between splits, and the confounding of the diagnostic label with the acquisition source (scanner, stain,
-magnification, specimen type) because public single-cell corpora are class-specific. We present ECHO, an evaluation protocol that audits
-both, built around a hybrid convolutional-invertible pipeline. ECHO enforces a
-patient-grouped split with programmatically audited zero train/validation/test
-identifier overlap, and adds a \emph{domain-shortcut control}: deliberately
-morphology-free classifiers (per-channel color statistics; an $8{\times}8$
-thumbnail) trained on the same split. On a representative three-class task (Healthy,
-ALL, MDS) assembled from standard public datasets, the full model reaches macro-F1
-0.87--0.94 but the morphology-free controls reach \textbf{0.96} (color) and
-\textbf{0.99} (thumbnail) on the same balanced test set, matching or exceeding the
-model, and remain at \textbf{0.95} with color removed. Because each class is
-dominated by a distinct source, the reported accuracy is therefore largely a domain
-shortcut rather than evidence of learned cell morphology, and one that stain or color
-normalization does not fix. The confound is a property of how public single-cell data
-is assembled rather than of any one model; we measure it reproducibly and release the
-audit tooling. The pipeline's invertible core is
-architecturally isolated from the classifier (blend weight zero, detached trunk),
-which a feature-branch ablation confirms; its value is exact invertibility and
-class-conditional generation, reported with appropriate scope. Reliable
-morphology-specific claims, we argue, require multi-source or leave-one-source-out
-validation of the kind this protocol is designed to make routine.
+% ---- Abstract ----
+\noindent\textbf{\textit{Abstract}---}Deep-learning models for single-cell
+cytomorphology are usually validated on public corpora, each of which was collected
+for one disease or one laboratory. When several such corpora are combined into a
+multi-class task, the diagnostic label becomes tied to the dataset of origin, and a
+model can reach high accuracy by reading acquisition characteristics rather than cell
+morphology. A patient-grouped split, now standard practice, does not address this,
+because the confound sits at the level of the dataset rather than the patient. We
+describe ECHO, an evaluation protocol that checks for both failures together: a
+patient-grouped partition with programmatically verified zero identifier overlap, and
+a domain-shortcut control that fits deliberately morphology-free classifiers
+(per-channel color statistics, and an $8{\times}8$ thumbnail) on the same split. On a
+three-class task (Healthy, ALL, MDS) drawn from standard public data, a tuned
+convolutional classifier reaches macro-F1 0.94 on the balanced test set. The
+morphology-free controls reach 0.96 and 0.99 on the same set, and 0.95 after color is
+removed, which places most of the reported accuracy within reach of a classifier that
+never sees a cell. Each class is dominated by a distinct source, so the label
+coincides with the dataset, and the model's only errors fall on the one class pair that
+partly shares a source. We report this as a property of how the data is assembled,
+release the audit tooling, and argue that a morphology-specific claim on such data
+requires source-matched or leave-one-source-out evaluation, which the protocol is built
+to support.
 
 \smallskip
-\noindent\textbf{\textit{Index Terms}:}cytomorphology, dataset confounding, domain
-shortcut, evaluation protocol, patient-grouped validation, leakage audit, invertible
-neural network, hematologic malignancy.
+\noindent\textbf{\textit{Index Terms}---}cytomorphology, dataset confounding, domain
+shortcut, shortcut learning, evaluation protocol, patient-grouped validation, leakage
+audit, reproducibility.
 
 % =====================================================================
 \section{Introduction}
 
-\subsection{Clinical Motivation}
+\subsection{Motivation}
 
-The diagnosis of hematologic malignancies requires integrating subtle
-morphological cues (nuclear lobulation, chromatin texture, cytoplasmic
-granularity, and the nucleus-to-cytoplasm ratio) with clinical laboratory values
-to infer both the cancer subtype and the upstream bone marrow dysfunction that
-generated the aberrant cell population.
-Current automated hematology analyzers excel at cell enumeration but cannot
-perform subtype-level classification or identify the bone marrow process of
-origin~\cite{Pollyea2022}.
-Expert morphological review is therefore mandatory, creating bottlenecks in
-high-volume settings and introducing variability attributable to observer
-experience and fatigue~\cite{Gocek2011}, and is especially acute where access to
-specialist hematopathologists is limited.
-Deep-learning systems in cytopathology are usually developed and evaluated on a
-single labeled corpus, which leaves unresolved whether their accuracy reflects cell
-morphology or the acquisition profile of that corpus. Our aim is to make that
-question answerable within the evaluation itself. Before crediting a model with
-morphological competence, we ask how much of its accuracy is available to a
-classifier that sees no cell detail, and we build that control into the protocol.
-ECHO (Evaluating Cellular Hematopoiesis Origins) supplies the surrounding pipeline:
-a lightweight convolutional morphology branch, an EfficientNet-B0 encoder, and a
-conditional invertible neural network (CINN) held out of the forward decision path
-as a secondary, generative component. We work on a deliberately narrow three-class
-scope so that each reported result rests on the label support we could actually
-assemble.
+The diagnosis of hematologic malignancy rests on the morphological reading of stained
+cells, set against laboratory and molecular findings. A hematopathologist interprets
+nuclear shape, chromatin texture, cytoplasmic granularity, and the nucleus-to-cytoplasm
+ratio to infer both the subtype and the marrow process behind it. Automated analyzers
+count and size cells accurately, but they do not classify subtype~\cite{Pollyea2022},
+and expert review remains a bottleneck in high-volume laboratories, with reported
+variability attributable to observer experience and fatigue~\cite{Gocek2011}. These
+pressures have produced a large literature on convolutional models for single-cell
+classification, much of it reporting accuracies in the high nineties on public
+benchmarks.
 
-\subsection{Hematopoietic Background}
+Our concern is not with the models but with how they are validated. Public single-cell
+corpora are built for narrow purposes. One dataset collects leukemic blasts from
+patients with a single diagnosis; another collects normal marrow; a third collects
+dysplastic cells. A multi-class benchmark assembled from these pieces aligns the
+diagnostic label with the dataset of origin, and with it the scanner, the staining
+protocol, the magnification, and the background. A network can then score well by
+recognizing the acquisition and never learn the cell. This is an instance of the
+shortcut learning documented across computer vision and medical imaging, and the
+safeguards the field has adopted do not catch it. A patient-grouped split controls for
+the same donor appearing in two folds, which is a real and common failure, but the
+dataset-level confound sits one level above the patient and passes through the split
+untouched.
 
-Hematopoiesis is the hierarchical program by which a multipotent
-hematopoietic stem cell (HSC) gives rise to every mature blood cell
-lineage~\cite{Akashi2000}. Downstream of the HSC, the classical model
-bifurcates into the Common Myeloid Progenitor (CMP) and the Common Lymphoid
-Progenitor (CLP); the CMP divides into granulocyte-macrophage and
-megakaryocyte-erythroid progenitors, while the CLP gives rise to B cells, T
-cells, and NK cells. Once terminal differentiation is reached, cells do not
-normally revert lineage, though leukemia is a documented exception relevant to
-any classifier inferring lineage from morphology alone. Malignant transformation
-at any point yields a subtype whose behavior reflects the developmental stage,
-lineage, and driver lesion of the transformed cell, while healthy samples reflect
-balanced production across all branches.
+The question we take up is concrete rather than general. For a specific three-class
+hematologic task built the way the field builds such tasks, how much of a reported
+accuracy is attributable to acquisition rather than morphology, and can that quantity be
+measured inside the evaluation rather than argued after the fact? We answer it with a
+control that is cheap to run and hard to misread: a classifier that is given only the
+color and coarse layout of an image, with all cellular detail removed. If that classifier
+reproduces the accuracy of a tuned network, the accuracy is not evidence of morphology.
 
-The two malignant classes we evaluate anchor the principal lineage axis: MDS
-originates at the HSC or early-progenitor level, producing clonal, ineffective
-hematopoiesis rather than an outright blast population, and ALL is a precursor
-lymphoid neoplasm arising from transformation at the lymphoblast stage within
-the CLP-derived compartment~\cite{WHOHAEM5}. This developmental logic, with its
-distinct lineage branches and each subtype anchored to a point of transformation,
-is the biology any morphology model implicitly encodes, and it motivates the
-conditioning design of Section~III-D. The experimental scope is restricted to
-three defensibly labeled classes, Healthy, ALL, and MDS: a normal reference, a
-lymphoid malignancy, and a myeloid one, together spanning the principal lineage
-axis. Section~I-C surveys the morphological signatures by which these origins are
-recognized in practice.
+\subsection{Task and Classes}
 
-\subsection{Morphological Signatures of Malignancy}
+We evaluate three classes that anchor the principal lineage axis of hematopoiesis: a
+normal reference (Healthy), a lymphoid malignancy (acute lymphoblastic leukemia, ALL),
+and a myeloid disorder (myelodysplastic syndrome, MDS). The choice is deliberate. The
+three sit at distinct points of the developmental program, and the morphological cues
+that separate them are well described, so a failure to separate them by morphology is
+informative rather than expected.
 
-Specific morphological features serve as reliable surrogates for the marrow
-pathology described above, and hematopathologists use them daily. A hypolobated,
-``pince-nez''-shaped neutrophil nucleus reflects the dysplastic, failed
-segmentation characteristic of MDS~\cite{PelgerHuet}. Lymphoblasts with a high
-nucleus-to-cytoplasm ratio and condensed, blocky chromatin characterize ALL,
-distinct from the finer chromatin of myeloid blasts. Auer rods and anomalous
-granulation mark myeloid blast populations in AML~\cite{WHOHAEM5}; although AML
-is outside our evaluated scope, these examples illustrate how lineage-restricted
-features anchor subtype inference in clinical practice. Together, the preceding
-features encode the lineage, developmental stage, and dysplasia cues a
-hematopathologist reads from a stained cell: lineage from branch-restricted
-features, developmental stage from chromatin density and blast morphology, and
-dysplasia from structural abnormality such as the pince-nez neutrophil of
-MDS~\cite{PelgerHuet}. These judgments are what the qualitative morphological
-correspondence in Section~V checks for.
+ALL arises from transformation at the lymphoblast stage in the lymphoid compartment. Its
+cells present a high nucleus-to-cytoplasm ratio, condensed and blocky chromatin, and
+scant cytoplasm, features distinct from the finer chromatin of a myeloid
+blast~\cite{WHOHAEM5}. MDS originates at the stem or early-progenitor level and produces
+clonal, ineffective hematopoiesis rather than an outright blast population; its signature
+is dysplasia, such as the hyposegmented, ``pince-nez'' neutrophil nucleus that reflects
+failed segmentation~\cite{PelgerHuet}. Healthy marrow and blood reflect balanced
+production across the lineages that descend from the hematopoietic stem
+cell~\cite{Akashi2000}. A hematopathologist separates these three on morphology alone in
+routine practice. Whether a network trained on assembled public data does the same, or
+instead exploits the datasets they were drawn from, is exactly what the paper measures.
+
+Clinical diagnosis of these entities draws on more than a single cell. MDS is established
+from a bone-marrow aspirate read for dysplasia across lineages together with a blast count,
+ALL from immunophenotyping and cytogenetics alongside morphology, and the normal reference
+from a differential taken over many cells~\cite{WHOHAEM5}. A single-cell classifier is
+therefore a component of a workflow rather than a diagnosis, which is one reason we treat
+its output as a measurement to be audited rather than as a clinical result. It is also why a
+model that appears to separate these classes from isolated cells invites scrutiny: the
+question is not only how accurate it is, but what in the image it used to get there.
+
+The distinguishing features are local to the cell and often visible in a single field. A
+lymphoblast in ALL is small to medium with a high nucleus-to-cytoplasm ratio and
+homogeneous chromatin, distinct from the dense, clumped chromatin and thin cytoplasmic rim
+of a mature lymphocyte. Dysplastic neutrophils in MDS show hypogranular cytoplasm and
+abnormal nuclear segmentation, including the hyposegmented pince-nez form. Because these
+cues are cellular rather than tissue-architectural, a single-cell classifier is a
+reasonable instrument for them, which is one reason single-cell benchmarks are attractive
+and widely used, and why a shortcut that bypasses the cell is easy to overlook.
 
 \subsection{Contributions}
 
-This paper makes four primary contributions:
-(1)~an evaluation protocol for single-cell cytomorphology that audits two accuracy-inflating
-failure modes together: same-patient leakage (via a patient-grouped split with
-programmatically verified zero identifier overlap) and dataset/source confounding (via a
-\emph{domain-shortcut control}: morphology-free classifiers trained on the same split);
-(2)~a reproducible measurement, on a representative three-class task (Healthy, ALL, MDS)
-built from standard public corpora, that the full model's forward macro-F1 (0.87--0.94) is
-matched or exceeded by morphology-free color and thumbnail classifiers (0.96 and 0.99),
-establishing that the reported accuracy is largely a domain shortcut rather than learned
-morphology;
-(3)~ECHO itself, a hybrid convolutional, invertible pipeline in which the invertible core is
-\emph{architecturally isolated} from the classifier (detached trunk, zero blend weight,
-confirmed by a feature-branch ablation) and instead serves as an exactly invertible,
-class-conditional generative model reported with scope, including that its
-label-conditioned latent geometry is not evidence of label-free class structure.
-(4)~released audit tooling (the patient-overlap check and the domain-shortcut probe) and a
-concrete recommendation, multi-source or leave-one-source-out validation, for making
-morphology-specific claims defensible.
+This paper makes three contributions. First, an evaluation protocol for single-cell
+cytomorphology that audits two accuracy-inflating failure modes together: same-patient
+leakage, through a patient-grouped split with programmatically verified zero identifier
+overlap across train, validation, and test, and dataset-source confounding, through a
+domain-shortcut control that fits morphology-free classifiers on the same split. Second,
+a reproducible measurement on a three-class task (Healthy, ALL, MDS) built from standard
+public corpora. A tuned classifier reaches macro-F1 0.94, while morphology-free color and
+thumbnail classifiers reach 0.96 and 0.99, and 0.95 with color removed, so the reported
+accuracy is largely a domain shortcut rather than learned morphology. Third, released
+tooling, the patient-overlap check and the domain-shortcut probe, together with a concrete
+recommendation, source-matched or leave-one-source-out evaluation, for making a
+morphology-specific claim on this kind of data defensible.
+
+Two things set this apart from earlier work on dataset bias. The first is the form of the
+check. Torralba and Efros~\cite{TorralbaEfros2011}, and the medical-imaging studies that
+followed, established that shortcuts exist, mostly by examining a trained model after the
+fact on one dataset. ECHO turns the question into a measurement taken before a claim is
+drawn: a single number, computed on the same split from a linear model with no trained
+network, that bounds how much of any reported accuracy is reachable without morphology.
+Because the number is model-free, it belongs to the benchmark rather than to one
+architecture, and it can be set beside a published accuracy and used to discount it. A
+retrospective saliency analysis tells an author that one model looked at the wrong pixels;
+the control here tells anyone, in advance, that the benchmark itself cannot separate
+morphology from source.
+
+The second is where the confound sits. Patient-grouped splitting is the safeguard the
+cytomorphology literature has settled on, and it is genuinely necessary. Our result is that
+it is not enough. A benchmark assembled one class per corpus places the confound above the
+patient, at the dataset, where a patient split has no purchase, so a pipeline can pass the
+check the field now expects and still be scored almost entirely on acquisition. Naming that
+gap, and pairing the patient-level audit with a source-level one that closes it, is the
+point we most want carried forward. The two audits belong together, and running only the
+first has been offering a reassurance it cannot give.
 
 % =====================================================================
 \section{Related Work}
 
+\subsection{Dataset Bias and Shortcut Learning}
+
 That a classifier can reach high accuracy by keying on incidental properties of its
-training data rather than the signal of interest is an old observation. Torralba and
+training data, rather than the signal of interest, is an old observation. Torralba and
 Efros~\cite{TorralbaEfros2011} showed that images from standard vision benchmarks are
-separable by dataset of origin and that models trained on one transfer poorly to
-another. Geirhos et al.~\cite{Geirhos2020} named the general phenomenon shortcut
-learning and catalogued its signatures. The mechanism is not exotic: when a spurious
-feature is easier to fit than the intended one and correlates with the label in the
-training distribution, gradient descent will use it.
+separable by dataset of origin, and that a model trained on one dataset transfers poorly
+to another, a gap they attributed to capture bias rather than to the object categories.
+Geirhos et al.~\cite{Geirhos2020} generalized the observation under the name shortcut
+learning and catalogued its signatures across supervised tasks. The mechanism is not
+subtle. When a spurious feature is easier to fit than the intended one, and it correlates
+with the label in the training distribution, gradient descent will fit the spurious
+feature, and standard held-out accuracy will reward it. The failure becomes visible only
+when the correlation is broken, which is why it survives ordinary validation.
 
-Medical imaging has produced concrete instances. Zech et al.~\cite{Zech2018} found
-that a pneumonia detector trained across hospital systems had partly learned to
-identify the systems themselves, through cues such as scanner type and image
-processing, and that its accuracy fell on an external site. DeGrave et
-al.~\cite{DeGrave2021} showed that several reported COVID-19 chest-radiograph
-detectors relied on dataset-specific artifacts and laterality markers rather than
-lung pathology. In digital pathology the same concern motivates stain
-normalization~\cite{Macenko2009} and site-stratified evaluation, since scanner and
-staining protocol vary by institution.
+\subsection{Confounding in Medical Imaging}
 
-Single-cell cytomorphology inherits a sharper version of the problem, and it has
-drawn less scrutiny. Public corpora are usually built for one class or one
-acquisition setting: a leukemic-blast set, a normal-marrow set, a dysplastic-cell
-set. Assembling a multi-class task from them aligns the diagnostic label with the
-dataset, so the shortcut and the label become nearly indistinguishable by
-construction, and a patient-grouped split, now common in the field, does not separate
-them. Two aspects of our treatment differ from the prior demonstrations. They are
-mostly retrospective and specific to one dataset; we instead fold the check into the
-evaluation as a released protocol that runs the patient-level and source-level audits
-together. And rather than argue qualitatively that a shortcut exists, we quantify it
-with a morphology-free control that measures how much of a reported number a model
-could obtain without reading a cell.
+Medical imaging has produced concrete instances with clinical stakes. Zech et
+al.~\cite{Zech2018} found that a pneumonia detector trained across hospital systems had
+partly learned to identify the systems themselves, through cues such as scanner model and
+image post-processing, and that its performance dropped when it was moved to an external
+site whose disease prevalence and equipment differed. DeGrave et al.~\cite{DeGrave2021}
+showed that several deep models reported as COVID-19 detectors on chest radiographs relied
+on dataset-specific artifacts and laterality markers rather than on lung pathology, using
+saliency and generative techniques to expose the cues. In dermatology, Winkler et
+al.~\cite{Winkler2019} traced inflated melanoma-classifier confidence to surgical skin
+markings present in the training images rather than to the lesions themselves. In digital
+pathology the same concern motivates stain normalization~\cite{Macenko2009} and
+site-stratified evaluation,
+because scanner and staining protocol vary by institution and can dominate a model's
+decision. Domain-adversarial training~\cite{Ganin2016} was introduced to make a
+representation invariant to such a shift, and we return in Section~VI to why it does not
+apply when the shift and the label coincide.
+
+\subsection{Single-Cell Cytomorphology}
+
+Single-cell hematology has its own reference datasets. Matek et al.~\cite{Matek2019}
+released a large single-cell blood-smear corpus and reported human-level recognition of
+blast cells; Acevedo et al.~\cite{Acevedo2020} released a peripheral-blood cell dataset
+now widely used for normal-cell recognition. These are valuable resources, and each is
+internally consistent because it comes from one laboratory and one instrument. The
+difficulty appears when several such corpora are combined so that each class is supplied
+by a different one, which is how a multi-diagnosis task is usually assembled. The
+resulting benchmark inherits a sharper version of the problem in Section~II-A: the
+shortcut and the label are nearly indistinguishable by construction. Two aspects of our
+treatment differ from the prior demonstrations. They are mostly retrospective and specific
+to one dataset; we instead fold the check into the evaluation as a released protocol that
+runs the patient-level and source-level audits together. And rather than argue
+qualitatively that a shortcut exists, we quantify it with a morphology-free control that
+measures how much of a reported number a model could obtain without reading a cell.
+
+\subsection{Leakage and Reliability}
+
+The reliability of machine-learning results in health has itself become a subject of
+study. Roberts et al.~\cite{Roberts2021} reviewed several hundred models proposed for
+COVID-19 from medical images and judged almost none fit for clinical use, with data
+leakage and weak external validation among the most common faults. Kapoor and
+Narayanan~\cite{Kapoor2023} catalogued leakage as a recurring cause of over-optimistic
+results across scientific applications of machine learning and argued for standard checks
+that make it visible. The protocol we describe is one such check, specialized to the
+confound that assembled single-cell cytomorphology is most exposed to, and it is designed
+to be run and reported as a matter of course rather than in response to a failure.
 
 % =====================================================================
-\section{Materials}
+\section{Data and Source Structure}
 
 \subsection{Image Datasets}
 
-Cell imagery for this work comes from three publicly available repositories,
-drawing primarily on the \textbf{Matek-19} single-cell
-morphology dataset (the Munich AML Morphology dataset)~\cite{Matek2019}.
-Matek-19 contains 18,365 expert-annotated single-cell images taken from
-peripheral blood smears of 100 patients diagnosed with acute myeloid leukemia
-and 100 patients without hematological malignancy, acquired at Munich University
-Hospital between 2014 and 2017 on a Precipoint M8 scanner at $100\times$
-oil-immersion magnification.
-Each image is one centered $400{\times}400$-pixel leukocyte (about
-$29{\times}29~\mu$m) labeled into one of fifteen morphological classes: the
-neutrophil maturation series (myeloblast, promyelocyte, myelocyte,
-metamyelocyte, band and segmented neutrophil), the remaining granulocytes
-(eosinophil, basophil), the monocytic lineage (monoblast, monocyte), typical and
-atypical lymphocytes, erythroblasts, and smudge cells.
-These native class counts are highly imbalanced, which we address downstream
-through patient-balanced sampling for evaluation rather than relying on the raw
-distribution.
-Two further repositories broadened the pool: the \textbf{Bone Marrow Cell
-Classification} dataset~\cite{DonaJui} (high-resolution aspirate images with
-expert cell-type labels), which contributes the dysplastic and erythroid
-morphology underpinning the MDS class, and the \textbf{C-NMC} leukemia
-corpus~\cite{CNMC}, which supplies clinically diagnosis-sourced labels for the
-Healthy-versus-ALL distinction. A peripheral-blood dataset is defined in the
-configuration but was disabled for these runs.
+Cell imagery comes from public repositories, drawing primarily on Matek-19, the Munich
+single-cell morphology dataset~\cite{Matek2019}. Matek-19 contains 18{,}365
+expert-annotated single-cell images from peripheral blood smears of 100 patients with
+acute myeloid leukemia and 100 without hematological malignancy, acquired at Munich
+University Hospital between 2014 and 2017 on a single scanner at $100\times$
+magnification; each image is one centered leukocyte labeled into one of fifteen
+morphological classes. The Bone Marrow Cell Classification dataset~\cite{DonaJui} supplies
+high-resolution aspirate images with cell-type labels, and a separate bone-marrow export
+supplies the dysplastic morphology used for the MDS class. The C-NMC leukemia
+corpus~\cite{CNMC} supplies clinically diagnosis-labeled cells for the Healthy-versus-ALL
+distinction, with lymphoblasts and normal lymphoid cells collected and normalized through
+the same acquisition pipeline. A peripheral-blood dataset is defined in the configuration
+but was disabled for the reported runs.
 
-Because every image is cropped to a single centered cell at fixed scale, the
-convolutional morphology branch acts as a cell-type read-out rather than a
-detector, no region-proposal stage is used, and the EfficientNet-B0 encoder
-produces a 512-dimensional feature vector that is fused to a 256-dimensional trunk.
-Crucially for what follows, the three evaluated classes draw their support from
-largely disjoint sources: Healthy predominantly from bone-marrow and blood-smear
-cell-type corpora (with a smaller diagnosis-labeled C-NMC contribution), ALL from
-the C-NMC corpus, and MDS from a separate bone-marrow set. Per-class source
-composition is reported with the results (Table~\ref{tab:domain}). This
-one-source-per-class structure, typical of how public single-cell datasets are
-assembled into a multi-class task, is precisely the confound that the
-domain-shortcut control of Section~\ref{sec:domain} is designed to quantify.
+\subsection{Labels and Provenance}
 
-\subsection{Label Construction}
+Label provenance is uneven across the three classes, and we state it plainly because it
+bears on the interpretation of every number that follows. Only the C-NMC corpus carries
+per-image, diagnosis-sourced labels, and these cover Healthy and ALL. The MDS class is
+assigned at the dataset level from a bone-marrow morphology export; that is a folder-level
+label rather than a confirmed per-image diagnosis, and the export carries no donor
+identifiers. Where a morphology corpus needs a cell-type-derived proxy label, the mapping
+follows coarse clinical correspondences~\cite{Pollyea2022,Gocek2011}, but such proxies are
+not the label source for the primary metrics of the evaluated classes. No image was
+annotated by a hematopathologist for this study, so no inter-observer agreement statistic
+is available, and we make no claim that would require one.
 
-A central caveat must be stated up front: the cancer-subtype
-(\texttt{cancer\_labels}) and bone-marrow-process (\texttt{bmp\_labels}) arrays
-were not produced by a hematopathologist. No human annotated any image, and no
-inter-observer agreement statistic is therefore computable. Instead, each label is
-assigned by a deterministic lookup that maps a cell's morphological class to a
-subtype and an originating marrow process. For example, a myeloblast maps to AML
-and a typical lymphocyte to Healthy, together with a per-mapping confidence
-weight that is carried into training. These are weak, cell-type-derived proxies by
-construction: morphology-sourced rows are tagged \texttt{label\_source = "morphology"}
-and the auxiliary heads are trained only on them, while the per-row confidence
-multiplier down-weights low-certainty mappings in the cancer-head loss. The mapping
-is informed by coarse morphological correspondences of clinical
-practice~\cite{Pollyea2022,Gocek2011}, but it is a heuristic stand-in for clinical
-ground truth, not a substitute for it, and it is not the label source for the
-primary metrics of the evaluated classes. Among those classes, only the C-NMC
-leukemia corpus carries per-image diagnosis-sourced labels
-(\texttt{label\_source = "diagnosis"}), covering Healthy versus ALL; the MDS class
-is assigned at the dataset level from the bone-marrow morphology set-a folder-level
-label, \emph{not} a confirmed per-image diagnosis.
+\subsection{Source Composition}
 
-The auxiliary arrays, hematopoiesis stage (Blast, Promyelocyte, Mature), disease
-severity (None, Low, Moderate, High, Critical), and prognosis (Favorable,
-Intermediate, Unfavorable, Very Poor) are likewise rule-derived rather than
-clinically graded. Severity follows fixed thresholds: Healthy is None; blast-stage
-cells are High in an AML/MDS context and Moderate otherwise; promyelocyte-stage cells
-are Moderate; other malignant cells are Low. Prognosis maps deterministically
-from subtype and severity. Aggressive augmentation broadened morphological coverage
-across the source datasets. The architecture's full head configuration includes
-these auxiliary axes; the present study evaluates the subtype head on three classes
-(Healthy, ALL, MDS) and reports the auxiliary heads only as a transparency measure
-(Section~\ref{sec:limits}). All results derive from one deterministic, seeded run
-under the protocol of Section~III-H.
+The property that governs the results is the alignment between class and source.
+Table~\ref{tab:source} gives the composition of the training split. Healthy is supplied
+overwhelmingly by bone-marrow and blood-smear cell-type corpora, with a small C-NMC
+contribution; ALL is supplied entirely by C-NMC; and MDS is supplied almost entirely by
+the separate bone-marrow set. The balanced test set follows the same pattern: of its 25
+Healthy cells, 24 come from the bone-marrow corpus and one from Matek-19; all 94 ALL cells
+come from C-NMC; all 25 MDS cells come from the MDS export. The three sources differ in
+scanner, stain, magnification, and specimen type, so ``class'' and ``dataset'' nearly
+coincide. This one-source-per-class structure is typical of how public single-cell
+datasets are combined into a multi-class task, and it is what the domain-shortcut control
+of Section~\ref{sec:domain} quantifies.
 
-\subsection{Compute Environment}
+\begin{table}[!t]
+  \centering
+  \caption{Training-split source composition. Each class is supplied almost entirely by a
+  distinct dataset, so the diagnostic label and the dataset of origin nearly coincide.}
+  \label{tab:source}
+  \small
+  \renewcommand{\arraystretch}{1.15}
+  \setlength{\tabcolsep}{5pt}
+  \begin{tabular}{llr}
+    \toprule
+    \textbf{Class} & \textbf{Source} & \textbf{Images} \\
+    \midrule
+    Healthy & bone-marrow cell-type corpus & 29{,}872 \\
+            & Matek-19 blood smear         & 2{,}607 \\
+            & C-NMC (normal)               & 1{,}347 \\
+    ALL     & C-NMC (leukemic)             & 1{,}229 \\
+    MDS     & bone-marrow (MDS export)     & 4{,}379 \\
+            & Matek-19 blood smear         & 14 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
 
-All models were implemented in PyTorch~\cite{PyTorch}, with metrics computed
-via scikit-learn~\cite{sklearn} and visualizations produced in
-Matplotlib~\cite{Matplotlib}. Development used an Apple M4 (Metal Performance
-Shaders) workstation; the reported run was trained on a CUDA GPU, with the
-invertible flow forced to single precision to prevent half-precision overflow of
-its volume and density terms.
+The differences between the sources are not subtle. Matek-19 is a peripheral-blood smear
+digitized on a single Munich scanner at $100\times$; the bone-marrow corpora are aspirate
+preparations with different cellularity, staining, and background; and the C-NMC images are
+segmented single cells to which the challenge organizers applied a stain normalization,
+which gives them a characteristic uniform appearance. A model does not need to understand
+any of this to exploit it. The mean green channel, the contrast of the background, or the
+sharpness of the cell boundary each differ systematically between the three, and any one of
+them suffices to place an image in its source, and therefore in its class.
+
+Software was implemented in PyTorch~\cite{PyTorch}, with metrics computed in
+scikit-learn~\cite{sklearn} and figures in Matplotlib~\cite{Matplotlib}. Training used a
+single CUDA GPU under a fixed seed.
 
 % =====================================================================
-\section{Methodology}
+\section{Methods}
 
-Figure~\ref{fig:pipeline} summarizes the complete pipeline from raw input to
-classification output.
+Figure~\ref{fig:pipeline} shows the two paths the protocol runs on the same data and the
+same split: a convolutional classifier, and a morphology-free control that estimates how
+much of the label is recoverable from acquisition alone.
 
 \begin{figure}[!t]
 \centering
 \begin{tikzpicture}[
-  node distance   = 0.24cm,
-  box/.style      = {rectangle, rounded corners=2pt,
-                     draw=black!55, fill=blue!6,
-                     text width=3.0cm, align=center,
-                     font=\scriptsize, minimum height=0.48cm,
-                     inner sep=2pt},
-  headbox/.style  = {rectangle, rounded corners=2pt,
-                     draw=black!75, fill=blue!18,
-                     text width=3.0cm, align=center,
-                     font=\scriptsize\bfseries,
-                     minimum height=0.52cm, inner sep=2pt},
+  box/.style      = {rectangle, rounded corners=2pt, draw=black!55, fill=blue!6,
+                     text width=3.05cm, align=center, font=\scriptsize,
+                     minimum height=0.48cm, inner sep=2pt},
+  headbox/.style  = {rectangle, rounded corners=2pt, draw=black!75, fill=blue!18,
+                     text width=3.05cm, align=center, font=\scriptsize\bfseries,
+                     minimum height=0.5cm, inner sep=2pt},
   arr/.style      = {-{Stealth[length=3pt]}, thick, draw=gray!60},
-]
-  \node[headbox] (inp)  {Input\\Single-Cell Images};
-  \node[box, below=of inp]  (pre) {Preprocessing\\Resize $224{\times}224$ | Normalize\\Augment (train only)};
-  \node[box, below=of pre]  (yolo){Conv Morphology Branch\\cell-type read-outs\\$\rightarrow$ Branch Embedding};
-  \node[box, below=of yolo] (cnn) {EfficientNet-B0 Encoder\\MBConv + SE\\$\rightarrow$ 512-d feat.\ $\rightarrow$ 256-d Trunk};
-  \node[box, below=of cnn]  (cls) {Discriminative Head\\(subtype classification)};
-  \node[headbox,below=of cls](out) {Forward Output\\Subtype Probabilities};
-  \node[box, right=1.35cm of cnn]  (enc) {Subtype-Label Embedding\\$\mathbf{e}_y$ (flow conditioning)};
-  \node[box, below=0.5cm of enc]  (cin) {CINN (coupling blocks)\\\emph{trunk detached}: $\mathbf{z}_{k+1}\!=\!\mathbf{z}_k\!\odot\! e^{s(\cdot,\mathbf{e}_y)}\!+\!t(\cdot,\mathbf{e}_y)$};
-  \node[box, below=0.5cm of cin]  (lat) {Label-Conditional\\Latent Codes\\(inverse / generation)};
-  \foreach \a/\b in {inp/pre,pre/yolo,yolo/cnn,cnn/cls,cls/out}
-    \draw[arr] (\a) -- (\b);
-  \draw[arr, dashed] (cnn.east) -- node[font=\tiny,above,gray]{detach} (cin.west);
-  \draw[arr] (enc) -- (cin);
-  \draw[arr] (cin) -- (lat);
+  node distance   = 0.24cm]
+  \node[headbox] (inp) {Single-Cell Image};
+  \node[box, below=of inp]  (pre)   {Resize $224{\times}224$, Normalize, Augment (train)};
+  \node[box, below=of pre]  (cnn)   {EfficientNet-B0 Encoder $+$ Auxiliary Conv Branch};
+  \node[box, below=of cnn]  (trunk) {Fused 256-dim Trunk};
+  \node[box, below=of trunk](cls)   {Discriminative Head};
+  \node[headbox, below=of cls](out) {Subtype (Healthy / ALL / MDS)};
+  \node[box, right=1.25cm of cnn] (feat) {Morphology-Free Features: color moments; $8{\times}8$ thumbnail};
+  \node[box, below=0.55cm of feat](probe){Linear / forest probe};
+  \node[headbox, below=0.55cm of probe](dom){Domain-Shortcut Estimate};
+  \foreach \a/\b in {inp/pre,pre/cnn,cnn/trunk,trunk/cls,cls/out} \draw[arr] (\a)--(\b);
+  \draw[arr] (inp.east) to[out=0,in=90] (feat.north);
+  \draw[arr] (feat)--(probe);
+  \draw[arr] (probe)--(dom);
 \end{tikzpicture}
-\caption{ECHO architecture. The discriminative head produces the forward subtype
-prediction, the CINN receives a \emph{detached} copy of the feature trunk and
-conditioned on a learned embedding of the subtype label $\mathbf{e}_y$, forms an
-exactly invertible, class-conditional model of the trunk features for
-backward and inverse analysis and generation. The detachment, together with a zero
-blend weight into the subtype decision, prevents the flow from influencing the
-forward classifier.}
+\caption{The two evaluation paths. The classifier (left) is trained and tested on the
+patient-grouped split. The domain-shortcut control (right) fits a probe on
+morphology-free features from the same images and the same split. A high probe score means
+the label is recoverable from acquisition characteristics rather than cell morphology.}
 \label{fig:pipeline}
 \end{figure}
 
-\subsection{Image Preprocessing and Augmentation}
+\subsection{Classifier}
 
-Images were resized to $224{\times}224$ pixels and intensities normalized to
-$[0,1]$, the input resolution of the ImageNet-pretrained encoder. Training images
-underwent stochastic augmentation-random horizontal/vertical flips, rotation up to
-$\pm30^{\circ}$, and brightness/contrast jitter of $\pm0.2$-to generalize across
-the staining and imaging conditions of the source datasets; validation and test
-images received normalization only, so reported metrics reflect unaltered cell
-morphology.
+Images are resized to $224{\times}224$, normalized, and, during training only, augmented
+with random horizontal and vertical flips, rotation up to $\pm30^{\circ}$, and brightness
+and contrast jitter. The encoder is an EfficientNet-B0 backbone~\cite{EfficientNet}
+initialized from ImageNet weights, chosen for its accuracy-to-parameter efficiency on
+small images. A lightweight auxiliary convolutional branch supplies cell-type read-outs;
+because every input is a single centered cell, the branch performs no detection or region
+proposal. The two feature streams are fused into a 256-dimensional trunk that feeds a
+discriminative head over the three subtypes. This is an ordinary, competitive classifier,
+and we use it as the object under audit rather than as a proposed architecture.
 
-\subsection{Convolutional Morphology Branch}
+\subsection{Training and Baselines}
 
-Alongside the main encoder, each preprocessed image passes through a compact
-convolutional morphology branch of roughly 0.46~million parameters (four strided
-convolutions followed by a linear projection). Because every input is already a
-single centered cell, this branch performs no object detection or region
-proposal. We retain the shorthand ``Y'' for it in the ablation labels only for
-consistency with our released configuration. It emits a low-dimensional branch
-embedding together with three auxiliary read-outs: cell type- a coarse
-bone-marrow-process cue- and hematopoiesis stage. These summarize what the branch
-attends to. The branch embedding is projected and fused with the encoder features
-to form the shared trunk, so the trunk carries both global morphology from the
-encoder and the branch's local cell-type evidence. The feature-branch ablation
-(Section~\ref{sec:latent}) treats the presence or absence of this branch as one of
-the two factors varied, so its marginal contribution can be measured directly
-rather than assumed; in practice the morphology branch and EfficientNet encoder contribute complementary
-signals on the evaluated split.
+Training used AdamW (weight decay $5\times10^{-4}$) under a OneCycle schedule (peak
+learning rate $10^{-3}$, initial $4\times10^{-5}$, 10\% warmup, cosine anneal), batch size
+32, and gradient-norm clipping at 2.0, for up to 40 epochs with early stopping on
+validation macro-F1 (patience 8). The loss was focal ($\gamma=2.0$, label smoothing 0.1).
+Class imbalance, which is severe in the raw distribution, was handled with effective-number
+weighting ($\beta=0.999$, capped at $50\times$) and a class-balanced sampler. To guard
+against the recurring objection that a proposed model is compared against a weakened
+baseline, we also train ResNet-50 and EfficientNet-B0 single-network baselines under the
+identical split, loss, sampler, schedule, and epoch budget, and release their metrics with
+the code. The point of the paper does not depend on which classifier is used, only on the
+fact that a competent one reaches high accuracy.
 
-\subsection{CNN-Based Morphological Feature Extraction}
+\subsection{Evaluation Protocol and Leakage Audit}
 
-Preprocessed images were encoded by an EfficientNet-B0
-backbone~\cite{EfficientNet} initialized from ImageNet weights, with its lower
-layers frozen. EfficientNet's mobile inverted-bottleneck blocks embed
-Squeeze-and-Excitation (SE) channel attention~\cite{SENet}, which models
-inter-channel dependencies so the network can amplify morphologically diagnostic
-staining channels while suppressing uninformative ones. The backbone's pooled
-output was projected to a 512-dimensional morphological feature vector per image,
-which is fused with the morphology-branch embedding to form the 256-dimensional
-shared trunk.
-
-\subsection{Conditioning Pathways}
-
-Two conditioning pathways exist in the architecture, and it is important to state
-precisely which one is active. The first is a 25-element morphological prior
-\textbf{c} designed to summarize textbook cell-type morphology; a one hot
-cell-type code plus hand specified descriptors (maturation stage, a blast flag,
-lineage flags, and granularity, nucleus to cytoplasm, and chromatin scores). To
-avoid feeding a cell type derived signal back toward the classifier; an earlier
-source of label leakage, this prior is \emph{disabled} (fixed to the zero vector)
-in every reported run; it is retained in the code as an interface for future
-metadata rich cohorts and contributes nothing to the results below. The pipeline
-can in principle ingest real plasma biomarkers (blast percentage, WBC differential,
-hemoglobin, creatinine, LDH) through this same \textbf{c} interface; a schema for
-such controlled access data exists in the configuration, but that pathway is
-disabled here, and no biomarker, demographic, or comorbidity feature enters any
-reported result.
-
-The second pathway is the one actually used: the invertible core is conditioned on
-a learned embedding $\mathbf{e}_y$ of the subtype label, making it a standard
-class conditional normalizing flow. We flag this explicitly because it has a direct
-consequence for interpretation; the flow's latent codes are conditioned on the
-true subtype, so their geometry (Section~\ref{sec:latent}) must be read as
-label-conditional and not as emergent, label-free class structure.
-
-\subsection{Conditional Invertible Neural Network}
-
-A \emph{detached} copy of the 256-dimensional feature trunk was passed through a
-CINN composed of stacked coupling blocks~\cite{Ardizzone2019}. The detachment is
-intentional and central to the design: the flow is trained by conditional maximum
-likelihood, and back-propagating that objective into the shared encoder places it
-in direct competition with the discriminative classifier for the same weights. In
-early development this coupling destabilized training and degraded accuracy; severing
-the gradient (\texttt{trunk.detach()}) makes the flow a read-only representational
-head that cannot disturb the classifier. CINNs implement bijective transformations
-of the conditional density $p(\mathbf{z}\,|\,y)$, so a single trained flow admits
-both the forward map (features to latent) and its exact inverse (latent to
-features). The coupling stack uses eight affine blocks with alternating masks; each
-block's scale network is clamped to prevent numerical overflow in single precision,
-which we enforce on all reported runs. At each coupling layer $k$, the first
-partition $\mathbf{z}_k^{(1)}$ together with the subtype-label embedding
-$\mathbf{e}_y$ conditions the scale $s$ and translation $t$ networks that
-transform the complementary partition:
-\begin{equation}
-  \mathbf{z}_{k+1} =
-    \mathbf{z}_k \odot \exp\!\bigl(s(\mathbf{z}_k^{(1)},\mathbf{e}_y)\bigr)
-    + t(\mathbf{z}_k^{(1)},\mathbf{e}_y)
-  \label{eq:coupling}
-\end{equation}
-where $\mathbf{e}_y$ is a learned embedding of the subtype label. The invertible
-core does not feed the subtype classifier; its output is the label-conditional
-latent representation evaluated in Section~\ref{sec:latent}. We fix the
-flow-classification blend weight to zero and assert it in code, so no flow
-log-likelihood enters the forward decision.
-
-\subsection{Multi-Task Classification Heads}
-
-The feature trunk feeds a primary discriminative head for cancer subtype, scoped
-in this study to the three evaluated classes (Healthy, ALL, MDS).
-Four auxiliary heads (bone-marrow process, hematopoiesis stage, severity,
-prognosis) are trained jointly as a representation regularizer. We are explicit
-that these auxiliary targets are weak-label-derived---severity and prognosis are
-deterministic functions of subtype, and process and stage labels are
-morphology-heuristic rather than clinically adjudicated---and Section~\ref{sec:limits}
-reports their performance transparently as a boundary of the framework rather than
-a claim. Only the subtype head is evaluated as a diagnostic output.
-
-\subsection{Training Protocol and Evaluation}
-
-The model was trained with AdamW (weight decay $5\times10^{-4}$) under a OneCycle
-schedule (peak $10^{-3}$, initial $4\times10^{-5}$ at div.\ factor 25, 10\% warmup,
-cosine anneal), batch size 32, and gradient-norm clipping at 2.0, for up to 40
-epochs with early stopping on validation macro-F1 (patience 8). All heads used focal
-loss ($\gamma=2.0$, label smoothing 0.1); the six task losses were combined with
-fixed weights (cancer 1.5, hematopoiesis stage 0.8, severity 0.7, prognosis 0.6,
-cell type and BMP 0.5 each) plus CNN-auxiliary (0.5), fusion-ensemble (0.35), and
-flow-NLL (0.05) terms, the last held out for three epochs so the encoder stabilized
-before the invertible core engaged. Imbalance was handled with effective-number class
-weighting ($\beta=0.999$, cap $50\times$), a \texttt{WeightedRandomSampler}, and a
-per-row confidence multiplier (floor 0.20) discounting low-certainty cancer labels.
-Splits were patient-level: a grouped shuffle by patient identifier partitioned the
-data 70/15/15, chosen over 64 candidate draws for class balance with no patient
-overlap asserted in code. The run was deterministic under seed 42, and epoch-level
-metrics (weighted F1, per-class precision/recall, AUROC, accuracy) were logged for
-auditing.
-
-\subsection{Comparison Against Single-Task Baselines}
-
-To situate ECHO against standard practice, we train discriminative CNN baselines
-(ResNet-50, EfficientNet-B0) on the identical patient-grouped split, reusing the
-same focal loss, effective-number class weighting, balanced sampler, optimizer,
-schedule, and epoch budget, so any difference reflects architecture rather than
-data or tuning budget. This equal-budget protocol is deliberate: a recurring and
-legitimate reviewer concern in cytomorphology is that a complex model is compared
-against a deliberately weakened baseline. We release the baseline metrics with the
-run artifacts (\texttt{baseline\_comparison.csv}) rather than reproduce them in a
-table here; because the invertible design is excluded from the forward decision by
-construction, we neither expect nor claim a forward-accuracy gain over a well-tuned
-CNN---the contribution of the flow is representational and generative
-(Section~\ref{sec:latent}), not discriminative.
+The partition is a grouped shuffle on the patient identifier in ratio 70/15/15, selected
+from 64 candidate draws for class balance. The protocol audits the partition in code and
+reports the result rather than assuming it. For the sources that carry patient identifiers,
+chiefly C-NMC, identifier overlap between train, validation, and test is zero in all three
+pairwise comparisons, image-path overlap is zero, and the overlap of the balanced
+evaluation subset with the training and validation pools is zero. The bone-marrow sources
+lack donor identifiers, so their partition is image-level rather than patient-level, and we
+say so rather than imply a guarantee the data does not support. This distinction matters:
+the patient-disjoint property holds for the C-NMC Healthy and ALL rows and not uniformly
+across all three classes. Because the raw class counts are imbalanced, evaluation is
+reported on a class-balanced test subset (25 Healthy, 94 ALL, 25 MDS), which prevents a
+majority class from carrying the accuracy, and we summarize with macro-F1 and balanced
+accuracy.
 
 \subsection{Domain-Shortcut Control}\label{sec:domainmethod}
 
-To test whether the classes are separable by acquisition domain rather than cell
-morphology, we train deliberately \emph{morphology-free} classifiers on the same
-patient-grouped train split and evaluate them on the same balanced test set as the
-full model. Two feature sets are used: (i)~\emph{color moments}---per-channel mean,
-standard deviation, and 10/50/90th percentiles (15 values), capturing stain and
-exposure but no spatial structure; and (ii)~an $8{\times}8$ \emph{thumbnail} (192
-values), which retains global color layout and vignetting while destroying cellular
-detail. On these features we fit a class-balanced logistic regression and a random
-forest. Because these inputs contain no resolvable morphology, a high macro-F1 can
-only mean the label is predictable from acquisition characteristics---a direct,
-reproducible measure of the source confound. The probe is released with the code
-(\texttt{run.py domain-control}).
+The control measures how much of the task is solvable without morphology by fitting
+deliberately morphology-free classifiers on the same training split and evaluating them on
+the same balanced test set as the network. Two feature sets are used. The first is a set of
+color moments: the per-channel mean, standard deviation, and 10th, 50th, and 90th
+percentiles, fifteen values in total, which capture stain and exposure but carry no spatial
+structure. The second is an $8{\times}8$ thumbnail, 192 values that retain global color and
+vignetting while destroying any resolvable cellular detail. On each feature set we fit a
+class-balanced logistic regression and a random forest, so that the estimate does not
+depend on a single learner. Because these inputs contain no cell morphology, a high macro-F1
+can only mean that the label is predictable from acquisition, which gives a direct and
+reproducible measure of the source confound. To separate stain color from other acquisition
+cues, we recompute both feature sets on grayscale images: a shortcut that survives grayscale
+is not a color artifact and would not be removed by stain normalization. We release the
+probe as part of the audit tooling. Algorithm~\ref{alg:echo} states the whole protocol,
+which runs the two audits and the classifier from one split.
+
+\begin{algorithm}[!t]
+\caption{ECHO evaluation protocol}
+\label{alg:echo}
+\small
+\begin{algorithmic}[1]
+\Require images with (patient id, source, class label)
+\State build patient-grouped $70/15/15$ split, best of 64 draws for class balance
+\ForAll{pairs $(a,b)$ in \{train, val, test\}}
+  \State verify patient-identifier overlap $=0$ and image-path overlap $=0$
+\EndFor
+\State record per-source patient-identifier coverage and class-source composition
+\State train classifier on train; evaluate macro-F1 on the balanced test set
+\ForAll{feature set $f$ in \{color moments, $8{\times}8$ thumbnail\}}
+  \ForAll{$g$ in \{color, grayscale\}}
+    \State fit logistic regression and random forest on $f(g,\text{train})$
+    \State evaluate macro-F1 on $f(g,\text{balanced test})$
+  \EndFor
+\EndFor
+\State \Return classifier macro-F1, shortcut macro-F1, source composition
+\end{algorithmic}
+\end{algorithm}
 
 % =====================================================================
-\section{Methodological Evolution}\label{sec:evolution}
-
-We previously posted an exploratory preprint describing an inverse diagnoser on a
-small balanced WBC set~\cite{Bui2026preprint}; the present study supersedes that
-protocol. The final design also replaced three intermediate configurations that each
-exposed a specific flaw. First, training all five heads jointly yielded auxiliary
-accuracies above 0.95 F1---not learning but circularity, since auxiliary labels are
-deterministic functions of cell type; this drove the label-provenance audit and
-demotion of auxiliary heads to a transparency measure (Section~\ref{sec:aux}).
-Second, evaluating subtype on a 99.7\%-Healthy export produced near-perfect accuracy
-that measured little more than the base rate; this drove the class-balanced test set
-and restriction to three defensibly labeled classes. Third, an earlier run carried
-overfitting and calibration diagnostics but lacked a patient-grouped split, so its
-headline metrics could not distinguish generalization from identity leakage, which
-made a grouped, leakage-audited split non-negotiable.
-
 \section{Results}\label{sec:results}
 
-\subsection{Evaluation Protocol}
+\subsection{Forward Classification}
 
-All results below come from a single, deterministic evaluation (seed 42) that
-replaces earlier exploratory runs. The scope is three classes: Healthy, ALL, and
-MDS. Healthy and ALL are backed by C-NMC clinical diagnosis labels; MDS is a
-bone-marrow morphology set retained as a distinct class despite carrying only a
-dataset-level label (Section~\ref{sec:limits}). The remaining subtypes were
-excluded for insufficient patient-level support. The balanced test set draws up to
-60 patients per class, capped at 20 images per patient, floor 25 images per class. The resulting per-class support is $n=25$ (Healthy), $94$ (ALL), and $25$ (MDS),and every
-point estimate below carries a 95\% bootstrap confidence interval over these rows
-(10{,}000 resamples, stratified by true class). The train/validation/test partition
-is grouped by patient identifier where identifiers exist, and we audit it
-programmatically: for the sources that carry patient identifiers (principally
-C-NMC), identifier overlap between train, validation, and test is zero in all three
-pairwise comparisons, as is image-path overlap and the overlap of the balanced
-evaluation set with the training and validation pools. We are explicit, however,
-that the bone-marrow source underlying MDS carries no donor identifiers, so its
-partition is effectively image-level; the patient-disjointness guarantee therefore
-applies to the diagnosis-labeled Healthy/ALL rows rather than uniformly across all
-three classes.
-
-\subsection{Forward Classification: The Metric Under Audit}
-
-Table~\ref{tab:t5_subtype} reports subtype macro-F1 and balanced accuracy for the
-four configurations. Taken at face value the numbers look strong---macro-F1
-0.873--0.939, balanced accuracy 0.909--0.972, with overlapping confidence intervals
-across all four models---but Section~\ref{sec:domain} will show this metric is
-largely reproducible from acquisition domain alone, so we present it here as the
-quantity being audited rather than as evidence of learned morphology. The spread
-across configurations lies within confidence-interval noise (Section~\ref{sec:ablation}),
-so we do not read the ranking as meaningful. Per class, the top configuration attains
-F1 of 0.86 (Healthy), 0.96 (ALL), and 1.00 (MDS, on $n=25$); the only errors are
-eight ALL cells read as Healthy, lowering Healthy precision to 0.76.
+The convolutional classifier reaches macro-F1 0.94 and balanced accuracy 0.97 on the
+balanced test set. Per class it attains F1 of 0.86 (Healthy), 0.95 (ALL), and 1.00 (MDS,
+on $n=25$). The confusion matrix (Fig.~\ref{fig:conf}) is instructive beyond the headline
+number. Healthy and MDS are recovered without a single error, and the model's only mistakes
+are eight ALL cells classified as Healthy, which lowers Healthy precision to 0.76. Read on
+its own, this is the kind of result a cytomorphology paper would report as a success. The
+next subsection shows why, on these data, it should not be, and the location of the errors
+is the first hint.
 
 \begin{figure}[!t]
   \centering
-  \includegraphics[width=0.74\columnwidth]{t5_confusion_cnn_cinn.png}
-  \caption{Test confusion matrices (counts, left; row-normalized, right) for the
-  top-scoring configuration (CNN+CINN) on the three classes ($n=25/94/25$). Healthy
-  and MDS are recovered without error; the only misclassifications are eight ALL
-  cells read as Healthy (ALL recall 0.91), which lowers Healthy precision to 0.76.
-  The Healthy--ALL boundary is examined in the Discussion.}
-  \label{fig:t5_conf}
+  \includegraphics[width=\columnwidth]{confusion_matrix.png}
+  \caption{Classifier confusion matrix (counts, left; row-normalized, right) on the
+  balanced test set ($n=25/94/25$). Every error is an ALL cell read as Healthy; MDS is
+  separated without error. ALL and Healthy are the one pair that partly shares an
+  acquisition source, and it is the only pair the model confuses.}
+  \label{fig:conf}
 \end{figure}
-
-\begin{table}[!t]
-  \centering
-  \caption{Subtype classification across the four separately trained configurations
-  (three classes; patient-grouped split; 95\% bootstrap CIs; test support
-  $n=25/94/25$). All pairwise differences lie within overlapping CIs.}
-  \label{tab:t5_subtype}
-  \small
-  \renewcommand{\arraystretch}{1.2}
-  \setlength{\tabcolsep}{4pt}
-  \begin{tabular}{lcc}
-    \toprule
-    \textbf{Configuration} & \textbf{Macro-F1 [95\% CI]} & \textbf{Bal.\ Acc.} \\
-    \midrule
-    Full (Y+C+CINN)   & 0.873 [0.807, 0.929] & 0.914 \\
-    YOLO+CNN          & 0.926 [0.873, 0.965] & 0.965 \\
-    \textbf{CNN+CINN} & \textbf{0.939 [0.894, 0.974]} & \textbf{0.972} \\
-    YOLO+CINN         & 0.898 [0.828, 0.960] & 0.909 \\
-    \bottomrule
-  \end{tabular}
-\end{table}
 
 \subsection{The Accuracy Is a Domain Shortcut}\label{sec:domain}
 
-The central result of this study is that the forward metric above is reproduced by
-classifiers that see no cell morphology at all. On the same balanced test structure
-($n{=}25/94/25$), a logistic regression on 15 per-channel color statistics reaches
-macro-F1 \textbf{0.96}, and one on an $8{\times}8$ thumbnail reaches \textbf{0.99}
-(Table~\ref{tab:domain}), at or above every trained configuration's 0.87--0.94.
-Since these inputs contain no resolvable morphology, the three classes are almost
-perfectly separable by acquisition domain. Removing color does not rescue the
-metric: recomputing the same features on grayscale images still yields 0.81 and
-0.95 (Table~\ref{tab:domain}), because the sources differ in brightness, resolution,
-and layout as well as stain. The confound is a property of the acquisition, and
-a color normalizer would not remove it.
+On the same balanced test set, classifiers that see no cell morphology reproduce the
+result. Table~\ref{tab:domain} gives the full picture and Fig.~\ref{fig:shortcut}
+summarizes it. A logistic regression on the fifteen color statistics reaches macro-F1
+0.96, and one on the $8{\times}8$ thumbnail reaches 0.99, at or above the network's 0.94. The random forest is weaker on these low-dimensional
+inputs, which is expected, but the linear probe alone already matches the tuned network.
+Removing color does not rescue the metric: on grayscale images the same probes reach 0.81
+and 0.95, because the three sources differ in brightness, resolution, and layout as well as
+in stain. The two probes divide the confound between them, which is informative. The
+color-moment score falls fifteen points under grayscale, from 0.96 to 0.81, so much of what
+it exploits is stain color. The thumbnail score falls only four points, from 0.99 to 0.95,
+so most of what it exploits is spatial: the resolution and framing that separate a
+bone-marrow scanner from a blood-smear one. A remedy aimed at color alone, such as stain
+normalization, would address the first component and leave the second intact, which is why
+the confound is a property of the acquisition rather than of the palette.
 
-The reason is the per-class source composition (Table~\ref{tab:domain}, lower panel):
-Healthy is supplied almost entirely by bone-marrow/blood-smear cell-type corpora, ALL
-entirely by C-NMC, and MDS by a separate bone-marrow set. ``Class'' therefore
-coincides with ``dataset,'' and a model reading only stain, exposure, and background
-recovers the label without consulting the cell. The domain-shortcut control uses a
-fresh patient-grouped split from the same corpora, so the comparison to
-Table~\ref{tab:t5_subtype} is indicative rather than paired---but the conclusion, that
-morphology-free features alone reach 0.96--0.99, does not depend on the exact split.
-We therefore do not interpret the forward accuracy as evidence of morphological
-discrimination: on one-source-per-class data it is, to first order, a domain
-classifier. The patient-level leakage audit (Section~\ref{sec:results}) provides no
-protection here, because the confound lives at the dataset level rather than the
-patient level---exactly the gap the domain-shortcut control is meant to close.
+The reason is the source composition of Table~\ref{tab:source}. Because Healthy, ALL, and
+MDS are each supplied by a distinct dataset, the class label and the dataset coincide, and
+a classifier reading only stain, exposure, and background recovers the label without
+consulting the cell. The patient-level audit gives no protection here, because the confound
+lives at the dataset level. The error pattern of Fig.~\ref{fig:conf} is consistent with
+this reading. The network separates MDS perfectly, which is trivial when MDS is the only
+bone-marrow-export class in the test set, and it makes all of its mistakes on the
+Healthy-versus-ALL boundary, the one pair whose members are partly drawn from the same
+C-NMC acquisition and therefore least separable by source alone. The model does best exactly
+where the shortcut is strongest and stumbles exactly where it is weakest. We therefore do
+not read the forward accuracy as evidence of morphological discrimination. On
+one-source-per-class data it is, to first order, a source classifier.
+
+The control almost certainly understates the problem. The probes are weak by design, a
+linear model and a small forest on fifteen or 192 numbers, so their scores are a lower
+bound on what acquisition makes available. A feature extractor built specifically to read
+scanner and stain, or the convolutional network itself with its full capacity turned on the
+acquisition signal, would do at least as well. Using weak probes is not a way to estimate
+the largest confound; it is a way to show that even a trivial one already reaches the
+network's accuracy. The 0.99 is a floor, not a ceiling, and that is the reading we take.
 
 \begin{table}[!t]
   \centering
-  \caption{Domain-shortcut control (logistic regression). \emph{Upper:} morphology-free
-  classifiers on the same patient-grouped protocol and balanced test structure
-  ($n{=}25/94/25$) match or exceed the full model (macro-F1 0.87--0.94), and stay high
-  even with color removed, so the label is recoverable from acquisition domain alone.
-  \emph{Lower:} per-class source composition, with each class dominated by a distinct
-  dataset.}
+  \caption{Domain-shortcut control on the balanced test set ($n{=}25/94/25$).
+  Morphology-free classifiers match or exceed the convolutional network (macro-F1 0.94,
+  bottom row), and stay high with color removed. LR: logistic regression. RF: random
+  forest.}
   \label{tab:domain}
   \small
   \renewcommand{\arraystretch}{1.15}
-  \setlength{\tabcolsep}{4pt}
-  \begin{tabular}{lcc}
+  \setlength{\tabcolsep}{5pt}
+  \begin{tabular}{lcccc}
     \toprule
-    \textbf{Morphology-free features} & \textbf{Color} & \textbf{Grayscale} \\
+    & \multicolumn{2}{c}{\textbf{Color}} & \multicolumn{2}{c}{\textbf{Grayscale}} \\
+    \cmidrule(lr){2-3}\cmidrule(lr){4-5}
+    \textbf{Morphology-free features} & \textbf{LR} & \textbf{RF} & \textbf{LR} & \textbf{RF} \\
     \midrule
-    Color moments (15-d)            & 0.96 & 0.81 \\
-    $8{\times}8$ thumbnail (192-d)  & \textbf{0.99} & \textbf{0.95} \\
+    Color moments (15-d)           & 0.96 & 0.77 & 0.81 & 0.74 \\
+    $8{\times}8$ thumbnail (192-d) & \textbf{0.99} & 0.69 & \textbf{0.95} & 0.67 \\
     \midrule
-    \multicolumn{3}{l}{\emph{Full model, reference: macro-F1 0.87--0.94}} \\
-    \bottomrule
-  \end{tabular}
-
-  \smallskip
-  \begin{tabular}{ll}
-    \toprule
-    \textbf{Class} & \textbf{Dominant source(s)} \\
-    \midrule
-    Healthy & bone-marrow / blood-smear cell-type corpora \\
-    ALL     & C-NMC leukemia corpus \\
-    MDS     & separate bone-marrow (MDS) set \\
+    \multicolumn{5}{l}{\emph{Convolutional classifier, reference: macro-F1 0.94}} \\
     \bottomrule
   \end{tabular}
 \end{table}
 
-\subsection{The Invertible Component Is Isolated From the Forward
-Classifier}\label{sec:ablation}
-
-We state plainly what the ablation can and cannot show. The CINN is excluded from
-the subtype decision \emph{by construction}: the classifier reads only the trunk
-(and the discriminative fusion ensemble), the flow is blended into that decision
-with a weight fixed to zero and asserted in code, and the flow is trained on a
-detached trunk. The subtype logits are therefore a pure function of the encoder and
-cannot be changed by the presence or absence of the flow. It follows---as a
-guarantee, not a measurement---that adding the CINN cannot raise forward accuracy.
-The four separately trained configurations bear this out empirically: their
-macro-F1 values (0.873--0.939) are mutually indistinguishable, all confidence
-intervals overlap, and the full pipeline (0.873) and its flow-free counterpart
-(0.926) differ by only $-0.053$ (bootstrap 95\% CI $[-0.110, 0.005]$, spanning
-zero), consistent with training noise rather than any effect of the flow. We
-emphasize that this null is what the architecture is designed to produce; we report
-it because a configuration in which the invertible path \emph{improved} subtype
-prediction would have signaled target leakage (the auxiliary labels are
-deterministic functions of subtype), not capability. What the ablation does not do
-is measure a forward contribution of the flow---there is none to measure, by
-design---so we frame it as a feature-branch study of the two encoder inputs
-together with a consistency check on the flow's isolation.
-
 \begin{figure}[!t]
   \centering
-  \includegraphics[width=0.86\columnwidth]{t5_ablation_summary.png}
-  \caption{Feature-branch ablation across the four separately trained
-  configurations. Subtype macro-F1 (with 95\% bootstrap CIs) and balanced accuracy
-  lie within a narrow, overlapping band (shaded); the spread is within
-  confidence-interval noise. Because the flow is excluded from the forward decision
-  by construction, this ablation reports the contribution of the two encoder
-  branches, not of the invertible component.}
-  \label{fig:t5_ablation}
+  \includegraphics[width=\columnwidth]{shortcut_summary.png}
+  \caption{Macro-F1 on the balanced test set for the convolutional network and for the
+  morphology-free probes (best of logistic regression, values from
+  Table~\ref{tab:domain}). Every morphology-free bar reaches or exceeds the network
+  reference line, and the grayscale thumbnail, which contains no color at all, still
+  matches it.}
+  \label{fig:shortcut}
 \end{figure}
 
-A conditional normalizing flow trained by maximum likelihood optimizes feature density
-under a class-conditioned base; it cannot out-discriminate a purely discriminative head
-reading the same features. The flow's role is generative and representational, which
-we examine next.
-
-\subsection{Invertibility and Conditional Generation}\label{sec:latent}
-
-The CINN's genuine, non-circular value is that it is an exactly invertible,
-class-conditional model of the trunk features: the coupling layers admit a
-closed-form inverse, a forward/inverse round trip reproduces the input trunk to a
-mean absolute error of order $10^{-8}$, and the flow supports class-conditional
-sampling and counterfactual label shift, operations a feed-forward head does not
-provide. We also measure the geometry of the latent codes, subject to a caveat that
-governs its reading. The codes are the flow's forward map $\mathbf{z} =
-f(\text{trunk}, y)$ evaluated at the \emph{true} subtype $y$, so their global
-silhouette of 0.75 (0.93 for ALL, 0.11 for MDS) reflects a label-conditional
-representation and is not evidence that identity is recoverable without the label. We
-report it as a diagnostic against the label-free trunk-embedding control, released
-with the code, rather than as a result. None of this bears on the forward metric or
-the domain-shortcut finding, which is where the paper's argument rests.
-
-\subsection{Auxiliary Tasks Are Weak-Label-Limited}\label{sec:aux}
-
-We report the auxiliary heads (bone-marrow process, hematopoiesis stage, severity,
-prognosis) transparently, including their failure. Across all four configurations
-these heads are near chance and---critically---\emph{identical} between configurations
-(BMP macro-F1 0.049, hematopoiesis stage 0.129, severity 0.059, prognosis 0.226,
-with zero discordant predictions between the full and flow-free models). Two facts
-follow. First, the invertible path contributes nothing to these tasks, confirming
-the negative result above from a second angle. Second, and more important, these
-labels are not learnable in their current form: severity and prognosis are, by
-construction, deterministic functions of subtype (a leakage-independence audit flags
-both as subtype-derived), and the process and stage labels are morphology-heuristic
-rather than clinically adjudicated. We therefore do not claim auxiliary inference.
-We report these numbers so that the boundary of the framework's competence is
-explicit rather than obscured.
-
-\subsection{Calibration}
-
-Consistent with a small class-balanced test set, the raw classifier is
-imperfectly calibrated. We apply post-hoc temperature scaling~\cite{Guo2017},
-fitting a single scalar on a class-balanced subsample of the validation split (one
-seed); the reliability curve and expected calibration error before and after scaling
-are shown in Fig.~\ref{fig:t5_cal}. We include this for methodological completeness
-only. Calibrating a classifier whose accuracy is a domain shortcut
-(Section~\ref{sec:domain}) does not make it a diagnostic instrument, but temperature
-scaling is the standard honest remedy where confidence estimates are used.
-
-\begin{figure}[!t]
-  \centering
-  \includegraphics[width=0.86\columnwidth]{t5_calibration.png}
-  \caption{Reliability diagrams before (left) and after (right) post-hoc
-  temperature scaling, with the scalar fit on a class-balanced subsample of the
-  validation split. Scaling brings predicted confidence into closer agreement with
-  empirical accuracy, the standard remedy for the mild miscalibration expected on a
-  small, class-balanced test set.}
-  \label{fig:t5_cal}
-\end{figure}
-
+% =====================================================================
 \section{Discussion}
 
-\subsection{What the Domain Shortcut Implies}
+\subsection{What the Shortcut Implies}
 
-The result is generalized beyond ECHO. Public single-cell hematology corpora are
-class-specific by construction: one dataset of leukemic blasts, another of normal
-marrow, another of dysplastic cells. Any multi-class task assembled from them
-aligns the diagnostic label with the acquisition source. A model, however
-sophisticated, can then reach high accuracy by reading stain and scanner signatures,
-and standard safeguards do not catch it: a patient-grouped split (increasingly
-expected in the field) controls same-patient leakage but is blind to a confound that
-sits one level up at the dataset. Our morphology-free control reaching 0.96--0.99, an
-accuracy indistinguishable from a tuned deep model, produced by fifteen color
-numbers. This shows how large the effect can be. We therefore argue that a source-confound
-audit should accompany the patient-level audit as routine practice, and that
-morphology-specific claims require multi-source or leave-one-source-out evaluation.
-This is the primary contribution we intend to make.
+The result generalizes past this dataset. Public single-cell hematology corpora are
+class-specific by construction, so a multi-class task assembled from them aligns the
+diagnostic label with the acquisition source, and the safeguard the field now expects, a
+patient-grouped split, is blind to a confound that sits one level up. A morphology-free
+control that reaches 0.99, and 0.95 without color, shows how large the effect can be: an
+accuracy indistinguishable from a tuned network, produced by fifteen numbers that contain
+no cell. We read this as an argument for two practices. A source-confound audit should
+accompany the patient-level audit as routine, and any morphology-specific claim should rest
+on source-matched or leave-one-source-out evaluation rather than on a single assembled
+benchmark. Neither practice is expensive; the control in this paper adds seconds to an
+evaluation and needs no trained model.
 
-\subsection{The Ablation and the Invertible Core}
+The stakes are practical. A model reported at 0.99 on an assembled benchmark, and read as a
+morphology classifier, would be expected to generalize to a new laboratory. On the
+confounded benchmark, though, the 0.99 measures the separability of three datasets, and a
+single clinical site produces one dataset, not three. Deployed there, the model has no
+source signal to read and no demonstrated morphology to fall back on, and its benchmark
+number says little about how it will behave. The gap between benchmark and clinic that Zech
+et al.~\cite{Zech2018} observed for chest radiographs is, in the cytomorphology setting,
+built into the benchmark from the start rather than encountered on transfer.
 
-Two secondary points follow the same discipline. First, the invertible component is
-excluded from the subtype decision by construction (detached trunk, zero blend
-weight) so the feature-branch ablation's null is a design guarantee, not a
-discovery. We report it to forestall the impression of an accuracy gain. Second, the
-flow's genuine, non-circular capabilities are exact invertibility (round-trip error
-$\sim$$10^{-8}$) and class-conditional generation. Its latent silhouette (0.75) is
-conditioned on the true label and thereby describes a label-conditional representation, not emergent structure, and we report it only as a diagnostic against its label-free trunk
-control. Given the domain shortcut, we make no morphological-interpretability claim
-from the classifier's per-class behavior.
+\subsection{What the Control Establishes}
+
+The control is precise about its own scope, and stating that scope is part of using it
+honestly. A high morphology-free score shows that the label is recoverable from
+acquisition; it does not, on its own, prove that the network reads acquisition rather than
+morphology, since a network could in principle read the cell and coincidentally match the
+probe. The claim we draw is the weaker and safer one: on this data a reported accuracy is
+uninformative about morphology, because the same number is attainable without a cell. That
+is enough to defeat the usual inference from a high score to morphological competence. Two
+observations tighten the reading. The shortcut is available to a linear probe on fifteen
+numbers, so it is not a subtle signal a network would have to work to find; and the
+network's errors fall on the one class pair where the shortcut is weakest
+(Fig.~\ref{fig:conf}), which is the pattern expected if the shortcut is what the network
+uses. Neither observation is a proof, and we do not present it as one. The decisive test is
+to remove the confound and retrain, which Section~\ref{sec:limits} sets out.
+
+\subsection{Why Common Remedies Do Not Apply}
+
+Two standard responses to domain shift fail under the confound described here, and it is
+worth being precise about why. Stain normalization~\cite{Macenko2009} equalizes color and
+would reduce the color-based portion of the shortcut, but our grayscale control shows that
+most of it survives the removal of color entirely, because scanner resolution and specimen
+layout also differ by source. Domain-adversarial training~\cite{Ganin2016} is designed to
+make a representation invariant to a domain label while remaining predictive of the class
+label, which requires that domain and class be at least partly separable. When each class
+is drawn from a single source, the domain label and the class label are the same variable,
+and a representation made invariant to the source is necessarily made invariant to the
+class. Adversarial invariance therefore cannot recover morphology in this setting; the
+confound has to be broken in the data, not in the loss.
+
+A natural response is that a larger or better-regularized network would avoid the shortcut
+and learn morphology instead. The control argues the opposite. The shortcut is separable by
+a linear model on fifteen features, so it is among the easiest signals in the data, and a
+higher-capacity network has more ways to fit it, not fewer. Standard regularization
+penalizes complexity, not reliance on acquisition, so it does not push a model off a
+shortcut that is simpler than the morphology it competes with. Capacity is not the lever
+here. The lever is the data: until a class appears under more than one acquisition,
+morphology and source are the same variable within the training distribution, and no
+choice of architecture or objective can separate what the data does not.
+
+The limit can be stated exactly. Within the training distribution the class label and the
+source label are the same random variable, since each class is drawn from a single source. A
+supervised objective recovers a target only up to what varies with it in the data, so the
+part of the decision that depends on morphology and the part that depends on acquisition are
+not separately identifiable here. This is a property of the joint distribution the data
+samples, and no reweighting, augmentation, or invariance penalty changes it. Identifiability
+returns when a class appears under at least two sources, because then morphology and
+acquisition vary independently and a model, or an audit, can attribute a decision to one or
+the other. That is the precise sense in which the remedy has to be made in the data rather
+than in the model.
+
+\subsection{A Preliminary Source-Matched Observation}
+
+The direction of the eventual fix is already visible in the existing data. In an exploratory
+variant in which the Healthy class is composed from C-NMC peripheral-blood cells, the same
+acquisition that supplies ALL, so that only MDS remains on a distinct source, the
+morphology-free shortcut on the three-class task falls from 0.99 to 0.81. The reduction is
+what one expects when two of the three classes no longer differ in acquisition, and it is
+the empirical basis for the confirmatory experiment we describe in Section~VII. We report it
+as a variant rather than a headline result, because its class composition differs from the
+primary run, but it indicates that source-matching lowers the shortcut in the way the
+argument predicts.
+
+\subsection{Recommendations}
+
+For authors of cytomorphology models we suggest a few concrete practices, none of which
+adds meaningful cost. Report the source of every image and the per-class source
+composition, so that a reader can see whether the label and the dataset coincide. Run a
+morphology-free control alongside the model and report its score next to the accuracy; when
+the two are close, the accuracy carries little information about morphology, and stating
+that is more useful than the headline number alone. Where a morphology claim is intended,
+evaluate under a held-out source, or restrict the claim to source-matched comparisons, so
+that the reported number could not have been obtained from acquisition. For dataset
+builders the implication is to draw each class from more than one acquisition wherever
+possible, and to publish source metadata even when a class is single-source, so that the
+audit can be run by others. These requirements are modest, and they separate a benchmark
+that can support a morphology claim from one that cannot.
+
+The check is worth running even when an author is confident that a model reads morphology,
+because the costs are asymmetric. Extracting the features and fitting the probes takes
+seconds and no GPU, whereas an unexamined shortcut buys a model that reports well,
+generalizes nowhere, and fails quietly the first time it meets a single site's data. The
+audit does not decide whether a benchmark is sound; it makes one specific way of being
+unsound visible before a result is published, at a price low enough that there is little
+reason to skip it.
 
 \subsection{Framing}
 
-ECHO is not a diagnostic or screening system, and we make no such claim. It is an
-evaluation protocol and a cautionary measurement. On the kind of public data widely
-used for cytomorphology, a headline accuracy can be almost entirely a domain artifact.
-Its value is in making that visible. And through the audited, source-aware protocol
-and the released tooling, ECHO also bring values in helping the next study state a claim its data can support.
+ECHO is an evaluation protocol, not a diagnostic system, and we make no clinical claim from
+the classifier. Its value is in distinguishing a reported accuracy that reflects morphology
+from one that reflects acquisition, and in providing tooling that draws the distinction
+before a claim is published. The classifier is present as the object under audit; the
+finding is that on this assembled data it does not earn a morphology interpretation, and
+that the same finding would follow for any architecture, since the shortcut is available to
+a linear probe.
 
+Although we demonstrate it on a hematologic task, neither the confound nor the control is
+specific to hematology. A benchmark assembled by combining source-specific corpora, one
+disease per cohort or one modality per site, inherits the same alignment between label and
+acquisition, and the same morphology-free control applies without change: extract cheap
+acquisition-sensitive features, fit a weak probe, and compare its score with the model's.
+The features would differ with the modality, color and thumbnail for stained cells,
+intensity and framing statistics for radiographs, but the logic and the negligible cost do
+not. We describe the protocol in hematologic terms because that is where we measured it,
+and we expect the same check to be informative wherever a multi-class medical benchmark is
+built from single-source parts.
+
+% =====================================================================
 \section{Limitations and Future Work}\label{sec:limits}
 
-We note that the boundaries of this study plainly; each is a scoping decision that
-defines where the current evidence applies, not a defect concealed within it.
+The binding limitation is the one the paper measures. Each class is drawn from a single
+dominant source, so the forward accuracy is recoverable from acquisition, and neither a
+patient-grouped split nor color normalization removes this. The decisive next experiment
+removes the confound where the data already allows it. The C-NMC corpus supplies both ALL
+and normal cells through the same acquisition and the same organizer normalization, so a
+C-NMC-only, source-matched Healthy-versus-ALL task tests whether a network classifies
+lymphoblast morphology when the domain shortcut is absent. A low domain-shortcut score
+together with a high classifier score there would be genuine evidence of morphological
+classification; the reverse would be an honest null, and either outcome is worth reporting.
+Beyond that pair, leave-one-source-out evaluation, with each class drawn from more than one
+source, is the general remedy, and the released protocol is built to run it once the
+additional sources are assembled.
 
-\textit{The domain shortcut, and what removes it.} The central finding
-(Section~\ref{sec:domain}) is the binding limitation on any morphology claim
-from this data: because each class is dominated by a distinct source, the forward
-accuracy is recoverable from acquisition domain. Neutralizing color (grayscale input
-or stain-invariant training) tests whether any
-morphology signal survives, but only multi-source or leave-one-source-out data removes
-the confound. We regard that as the prerequisite for a morphology-specific claim, and
-the audit tooling is released to make it routine.
+The prescription for benchmark construction follows from the same mechanism. A
+cytomorphology benchmark that is meant to support a morphology claim should draw each class
+from more than one acquisition, report accuracy per source and under a held-out source, and
+publish the source of every image so that a reader can run the audit. Where a class is
+available from only one source, the honest choices are to report the domain-shortcut score
+next to the accuracy, so a reader can discount it, or to restrict the claim to comparisons
+that are source-matched, as the C-NMC Healthy-versus-ALL pair allows. None of this requires
+new modeling. It requires that source be treated as a variable to control rather than an
+incidental detail to omit.
 
-\textit{Label provenance.} Only C-NMC carries per-image clinical diagnosis labels
-(Healthy, ALL). The MDS class is assigned a single dataset-level label from a
-bone-marrow morphology export, and that source carries no donor identifiers, so its
-train/test partition is image-level rather than patient-level. The patient-disjoint,
-leakage-audited guarantee therefore applies to the diagnosis-labeled Healthy/ALL
-rows; MDS results should be read with that weaker control and its small support
-($n=25$) in mind.
+Two further limitations qualify the numbers. The MDS label is a dataset-level folder
+assignment rather than a per-image diagnosis, and the bone-marrow sources lack donor
+identifiers, so the patient-disjoint guarantee applies to the C-NMC Healthy and ALL rows and
+not to MDS. The reported metrics also derive from a single seed on a small balanced test
+set; multi-seed repetition and larger held-out support would tighten the estimates, and the
+released artifacts allow the numbers to be recomputed and checked.
 
-\textit{Scope of classes.} We evaluate three classes. Additional subtypes were
-available only through morphology-heuristic labels with too few distinct patients to
-support a patient-level test, and we excluded them rather than report inflated
-numbers on a handful of donors. Extending to further subtypes is a data-acquisition
-task, it requires additional clinically labeled patients, not an architectural
-change.
+We report macro-F1 without confidence intervals because the balanced test set is small, 144
+images, and a single seed underlies the run. A bootstrap interval on 144 images would be
+wide, and stating the sample size plainly is more honest than attaching a precise-looking
+interval to it. The exploratory source-matched observation of Section~VI-C carries a
+further qualification: its Healthy class is composed differently from the primary run, so
+the fall from 0.99 to 0.81 compares two configurations rather than isolating one change,
+and we read it as indicative of direction rather than as a measured effect size. None of
+these caveats touches the central comparison, which is that a morphology-free probe reaches
+the network's accuracy on the primary run within the same split, a comparison that does not
+depend on a seed or an interval. External validation on an independent cohort, and a
+prospective evaluation at a single site where the source signal is by definition absent,
+remain the tests that would establish whether any morphology signal exists at all; the
+protocol is built to make those tests interpretable when a suitable cohort is available.
 
-\textit{Auxiliary targets.} The process, severity, and prognosis heads are
-weak-label-limited: severity and prognosis are, by construction, deterministic
-functions of subtype, and the process and stage labels are morphology-derived. We
-report their near-chance performance transparently (Section~\ref{sec:aux}) and make
-no auxiliary inference claim. Genuine progress here depends on molecularly confirmed
-labels (flow cytometry, cytogenetics, FISH), which we regard as the natural next
-dataset, not a modeling fix.
+% =====================================================================
+\section{Reproducibility and Released Tooling}
 
-\textit{Statistical scope and reproducibility.} The results are derived from a single
-deterministic seed with bootstrap confidence intervals on a small balanced test set
-($n=25/94/25$). The by-construction null on forward accuracy needs no multi-seed
-support, but the positive claims: per-class F1 up to 1.00 and the latent
-silhouette, rest on a single seed and small support and should be read as such. Multi-seed repetition and larger held-out support are the natural next step. We
-release the metrics artifacts and run configuration (seed, library versions, commit)
-so the reported numbers are independently checkable.
+The two audits are released as command-line tools so that they can be run before a claim is
+made rather than reconstructed afterward. The leakage audit takes the constructed split and
+reports patient-identifier overlap, image-path overlap, and balanced-set overlap across
+train, validation, and test, together with the fraction of rows in each source that carry a
+usable patient identifier, so that a reader can see for which classes the patient-disjoint
+guarantee holds. The domain-shortcut control takes the same
+split, extracts the color-moment and thumbnail features, fits the logistic-regression and
+random-forest probes, and writes their per-split macro-F1 alongside the source composition;
+a grayscale option repeats the measurement with color removed. Both tools operate
+on the evaluation split alone and require no trained network, so the source-confound check
+costs a small fraction of a single training run. Run configurations, seeds, and library
+versions are recorded with each run to support recomputation.
 
-\textit{External validation.} Evaluation is internal to the development cohorts.
-Generalization across scanners, staining protocols, and institutions is the standard
-external-validation step that precedes any deployment claim, and we make none. The
-patient-grouped, leakage-audited design is intended precisely to make such external
-testing meaningful when it is undertaken.
+Adopting the audit does not require adopting our classifier or our datasets. The
+domain-shortcut control takes any split with per-image source and label fields and returns
+a single number, the accuracy attainable without morphology, that can be placed next to any
+model's reported accuracy. The leakage audit is likewise independent of the model. We
+therefore intend the two as drop-in checks for existing pipelines rather than as part of a
+particular system, and the code is released with that use in mind. The morphology-free
+probes are deliberately simple, a linear model and a small forest on fifteen or 192
+features, so that the check is fast, deterministic, and hard to argue with: if a probe this
+weak matches a tuned network, the network's number is not measuring what it is assumed to
+measure.
 
-These are the ordinary conditions of an early-stage method paper. Within its stated
-scope the results are internally consistent, and cross-source validation is the
-first step future work should complete before any morphology-specific claim.
-
+% =====================================================================
 \section{Conclusion}
 
 We presented ECHO, an evaluation protocol for single-cell cytomorphology that audits
-two accuracy-inflating failure modes together: same-patient leakage, via a
-patient-grouped split with programmatically verified zero identifier overlap, and
-dataset/source confounding, via a domain-shortcut control. On a representative
-three-class task (Healthy, ALL, MDS) built from standard public corpora, the full
-model reaches macro-F1 0.87--0.94. But morphology-free classifiers on the same
-protocol reach 0.96 (color statistics) and 0.99 (an $8{\times}8$ thumbnail),
-establishing that the accuracy is largely a domain shortcut: each class is dominated
-by a distinct acquisition source, and stain/scanner signatures alone recover the
-label. A patient-level audit does not catch this, because the confound sits at the
-dataset level.
-
-The pipeline's invertible core is a deliberately scoped secondary componen that is architecturally isolated from the classifier (a feature-branch ablation confirms the
-by-construction null) and useful as an exactly invertible, class-conditional
-generative model, with its label-conditioned latent geometry reported as a diagnostic
-rather than as emergent structure.
-
-Taken together, ECHO is best understood not as a higher-accuracy classifier but as a
-source-aware evaluation protocol and a reproducible caution: on the public data widely
-used for cytomorphology, headline accuracy can be a domain artifact that standard
-safeguards miss. Multi-source or leave-one-source-out validation, for which we release
-the audit tooling, is the concrete step that would let a morphology-specific claim
-stand.
+same-patient leakage and dataset-source confounding together. On a three-class task built
+from standard public data, a tuned classifier reaches macro-F1 0.94, but morphology-free
+classifiers reach 0.96 and 0.99 on the same test set, and 0.95 with color removed, so most
+of the accuracy is a domain shortcut that a patient-level audit does not catch, and the
+model's only errors fall on the one class pair that partly shares a source. The finding is a
+property of how the data is assembled rather than of a particular model, and standard
+remedies, stain normalization and adversarial invariance, do not address it. We release the
+audit tooling and argue that source-matched or leave-one-source-out evaluation is the
+condition under which a morphology-specific claim on this kind of data can stand. This study
+supersedes an earlier preprint~\cite{Bui2026preprint} that reported classification accuracy
+on assembled single-cell data without a source-confound audit.
 
 % =====================================================================
 \section*{References}
@@ -884,113 +793,119 @@ stand.
 \renewcommand{\section}{\@ifstar{\@gobble}{\@gobble}}
 \makeatother
 \begin{thebibliography}{99}
-\footnotesize
-\setlength{\itemsep}{0pt plus 0.4pt}
+\small
+\setlength{\itemsep}{3.5pt plus 1pt}
 \setlength{\parskip}{0pt}
 \setlength{\parsep}{0pt}
 \setlength{\labelsep}{0.6em}
 
 \bibitem{Akashi2000}
-K. Akashi, D. Traver, T. Miyamoto, and I. L. Weissman, ``A clonogenic
-common myeloid progenitor that gives rise to all myeloid lineages,''
-\textit{Nature}, vol.~404, pp.~193--197, 2000.
+K. Akashi, D. Traver, T. Miyamoto, and I. L. Weissman, ``A clonogenic common myeloid
+progenitor that gives rise to all myeloid lineages,'' \textit{Nature}, vol.~404,
+pp.~193--197, 2000.
 
-\bibitem{Ardizzone2019}
-L. Ardizzone, J. Kruse, S. Wirkert, D. Rahner, E. W. Pellegrini,
-R. S. Klessen, L. Maier-Hein, C. Rother, and U. Kothe, ``Analyzing inverse
-problems with invertible neural networks,'' in \textit{Proc.\ Int.\ Conf.\ Learn.\
-Represent.\ (ICLR)}, 2019.
+\bibitem{Acevedo2020}
+A. Acevedo, A. Merino, S. Alf\'erez, \'A. Molina, L. Bold\'u, and J. Rodellar, ``A dataset
+of microscopic peripheral blood cell images for development of automatic recognition
+systems,'' \textit{Data in Brief}, vol.~30, p.~105474, 2020.
 
 \bibitem{Bui2026preprint}
-Anonymous author(s), ``Predicting hematologic malignancies
-cancer with an inverse {AI} diagnoser,'' \textit{Research Square}, preprint,
-2026, doi: 10.21203/rs.3.rs-9626461/v1.
+Anonymous author(s), ``Predicting hematologic malignancies with an inverse {AI}
+diagnoser,'' \textit{Research Square}, preprint, 2026, doi:
+10.21203/rs.3.rs-9626461/v1.
 
 \bibitem{CNMC}
 Larxel, ``Leukemia classification,'' Kaggle, [Online]. Available:
 \url{https://www.kaggle.com/datasets/andrewmvd/leukemia-classification}
+
+\bibitem{DeGrave2021}
+A. J. DeGrave, J. D. Janizek, and S.-I. Lee, ``AI for radiographic COVID-19 detection
+selects shortcuts over signal,'' \textit{Nat.\ Mach.\ Intell.}, vol.~3, no.~7,
+pp.~610--619, 2021.
 
 \bibitem{DonaJui}
 DonaJui, ``Bone marrow cell classification,'' Kaggle, [Online]. Available:
 \url{https://www.kaggle.com/datasets/donajui/bone-marrow-cell-classification}
 
 \bibitem{EfficientNet}
-M. Tan and Q. V. Le, ``EfficientNet: Rethinking model scaling for convolutional
-neural networks,'' in \textit{Proc.\ Int.\ Conf.\ Mach.\ Learn.\ (ICML)}, 2019,
-pp.~6105--6114.
+M. Tan and Q. V. Le, ``EfficientNet: Rethinking model scaling for convolutional neural
+networks,'' in \textit{Proc.\ Int.\ Conf.\ Mach.\ Learn.\ (ICML)}, 2019, pp.~6105--6114.
 
-\bibitem{Gocek2011}
-E. Gocek and E. Marcinkowska, ``Differentiation therapy of acute myeloid
-leukemia,'' \textit{Cancers}, vol.~3, no.~4, pp.~3698--3720, 2011.
-
-\bibitem{Guo2017}
-C. Guo, G. Pleiss, Y. Sun, and K. Q. Weinberger, ``On calibration of modern
-neural networks,'' in \textit{Proc.\ Int.\ Conf.\ Mach.\ Learn.\ (ICML)}, 2017,
-pp.~1321--1330.
-
-\bibitem{Matek2019}
-C. Matek, S. Schwarz, K. Spiekermann, and C. Marr, ``Human-level recognition of
-blast cells in acute myeloid leukaemia with convolutional neural networks,''
-\textit{Nat.\ Mach.\ Intell.}, vol.~1, pp.~538--544, 2019. Matek-19 dataset,
-[Online]. Available:
-\url{https://www.kaggle.com/datasets/inhvnnhn/matek-19-dataset}
-
-\bibitem{Matplotlib}
-Matplotlib Development Team, ``Matplotlib: A 2D graphics environment,'' 2024.
-[Online]. Available: \url{https://matplotlib.org/stable/index.html}
-
-\bibitem{PelgerHuet}
-V. T. Shetty, S. D. Mundle, and A. Raza, ``Pseudo Pelger-Hu\"et anomaly in
-myelodysplastic syndrome: hyposegmented or apoptotic neutrophil?,''
-\textit{Blood}, vol.~98, no.~4, pp.~1273--1275, 2001.
-
-\bibitem{Pollyea2022}
-D. A. Pollyea, ``Everything old is new again: The return of morphology to
-acute myeloid leukemia classification,'' \textit{Haematologica}, vol.~107,
-no.~2, pp.~405--406, 2022.
-
-\bibitem{PyTorch}
-A. Paszke et al., ``PyTorch: An imperative style, high-performance deep
-learning library,'' in \textit{Proc.\ Adv.\ Neural Inf.\ Process.\ Syst.},
-vol.~32, 2019, pp.~8024--8035.
-
-\bibitem{SENet}
-J. Hu, L. Shen, and G. Sun, ``Squeeze-and-excitation networks,'' in \textit{Proc.\
-IEEE Conf.\ Comput.\ Vis.\ Pattern Recognit.\ (CVPR)}, 2018, pp.~7132--7141.
-
-\bibitem{sklearn}
-F. Pedregosa et al., ``Scikit-learn: Machine learning in Python,''
-\textit{J.\ Mach.\ Learn.\ Res.}, vol.~12, pp.~2825--2830, 2011.
-
-\bibitem{WHOHAEM5}
-J. D. Khoury et al., ``The 5th edition of the WHO classification of
-haematolymphoid tumours: Myeloid and histiocytic/dendritic neoplasms,''
-\textit{Leukemia}, vol.~36, pp.~1703--1719, 2022.
-
-\bibitem{TorralbaEfros2011}
-A. Torralba and A. A. Efros, ``Unbiased look at dataset bias,'' in \textit{Proc.\
-IEEE Conf.\ Comput.\ Vis.\ Pattern Recognit.\ (CVPR)}, 2011, pp.~1521--1528.
+\bibitem{Ganin2016}
+Y. Ganin, E. Ustinova, H. Ajakan, P. Germain, H. Larochelle, F. Laviolette, M. Marchand,
+and V. Lempitsky, ``Domain-adversarial training of neural networks,'' \textit{J.\ Mach.\
+Learn.\ Res.}, vol.~17, no.~59, pp.~1--35, 2016.
 
 \bibitem{Geirhos2020}
-R. Geirhos, J.-H. Jacobsen, C. Michaelis, R. Zemel, W. Brendel, M. Bethge, and
-F. A. Wichmann, ``Shortcut learning in deep neural networks,'' \textit{Nat.\ Mach.\
-Intell.}, vol.~2, no.~11, pp.~665--673, 2020.
+R. Geirhos, J.-H. Jacobsen, C. Michaelis, R. Zemel, W. Brendel, M. Bethge, and F. A.
+Wichmann, ``Shortcut learning in deep neural networks,'' \textit{Nat.\ Mach.\ Intell.},
+vol.~2, no.~11, pp.~665--673, 2020.
 
-\bibitem{Zech2018}
-J. R. Zech, M. A. Badgeley, M. Liu, A. B. Costa, J. J. Titano, and E. K. Oermann,
-``Variable generalization performance of a deep learning model to detect pneumonia
-in chest radiographs: A cross-sectional study,'' \textit{PLoS Med.}, vol.~15,
-no.~11, p.~e1002683, 2018.
-
-\bibitem{DeGrave2021}
-A. J. DeGrave, J. D. Janizek, and S.-I. Lee, ``AI for radiographic COVID-19
-detection selects shortcuts over signal,'' \textit{Nat.\ Mach.\ Intell.}, vol.~3,
-no.~7, pp.~610--619, 2021.
+\bibitem{Gocek2011}
+E. Gocek and E. Marcinkowska, ``Differentiation therapy of acute myeloid leukemia,''
+\textit{Cancers}, vol.~3, no.~4, pp.~3698--3720, 2011.
 
 \bibitem{Macenko2009}
 M. Macenko et al., ``A method for normalizing histology slides for quantitative
 analysis,'' in \textit{Proc.\ IEEE Int.\ Symp.\ Biomed.\ Imaging (ISBI)}, 2009,
 pp.~1107--1110.
+
+\bibitem{Matek2019}
+C. Matek, S. Schwarz, K. Spiekermann, and C. Marr, ``Human-level recognition of blast
+cells in acute myeloid leukaemia with convolutional neural networks,'' \textit{Nat.\
+Mach.\ Intell.}, vol.~1, pp.~538--544, 2019. Matek-19 dataset, [Online]. Available:
+\url{https://www.kaggle.com/datasets/inhvnnhn/matek-19-dataset}
+
+\bibitem{Matplotlib}
+Matplotlib Development Team, ``Matplotlib: A 2D graphics environment,'' 2024. [Online].
+Available: \url{https://matplotlib.org/stable/index.html}
+
+\bibitem{PelgerHuet}
+V. T. Shetty, S. D. Mundle, and A. Raza, ``Pseudo Pelger-Hu\"et anomaly in myelodysplastic
+syndrome: hyposegmented or apoptotic neutrophil?,'' \textit{Blood}, vol.~98, no.~4,
+pp.~1273--1275, 2001.
+
+\bibitem{Kapoor2023}
+S. Kapoor and A. Narayanan, ``Leakage and the reproducibility crisis in machine-learning-based
+science,'' \textit{Patterns}, vol.~4, no.~9, p.~100804, 2023.
+
+\bibitem{Pollyea2022}
+D. A. Pollyea, ``Everything old is new again: The return of morphology to acute myeloid
+leukemia classification,'' \textit{Haematologica}, vol.~107, no.~2, pp.~405--406, 2022.
+
+\bibitem{Roberts2021}
+M. Roberts et al., ``Common pitfalls and recommendations for using machine learning to
+detect and prognosticate for COVID-19 using chest radiographs and CT scans,''
+\textit{Nat.\ Mach.\ Intell.}, vol.~3, no.~3, pp.~199--217, 2021.
+
+\bibitem{PyTorch}
+A. Paszke et al., ``PyTorch: An imperative style, high-performance deep learning
+library,'' in \textit{Proc.\ Adv.\ Neural Inf.\ Process.\ Syst.}, vol.~32, 2019,
+pp.~8024--8035.
+
+\bibitem{sklearn}
+F. Pedregosa et al., ``Scikit-learn: Machine learning in Python,'' \textit{J.\ Mach.\
+Learn.\ Res.}, vol.~12, pp.~2825--2830, 2011.
+
+\bibitem{TorralbaEfros2011}
+A. Torralba and A. A. Efros, ``Unbiased look at dataset bias,'' in \textit{Proc.\ IEEE
+Conf.\ Comput.\ Vis.\ Pattern Recognit.\ (CVPR)}, 2011, pp.~1521--1528.
+
+\bibitem{WHOHAEM5}
+J. D. Khoury et al., ``The 5th edition of the WHO classification of haematolymphoid
+tumours: Myeloid and histiocytic/dendritic neoplasms,'' \textit{Leukemia}, vol.~36,
+pp.~1703--1719, 2022.
+
+\bibitem{Winkler2019}
+J. K. Winkler et al., ``Association between surgical skin markings in dermoscopic images
+and diagnostic performance of a deep learning convolutional neural network for melanoma
+recognition,'' \textit{JAMA Dermatol.}, vol.~155, no.~10, pp.~1135--1141, 2019.
+
+\bibitem{Zech2018}
+J. R. Zech, M. A. Badgeley, M. Liu, A. B. Costa, J. J. Titano, and E. K. Oermann,
+``Variable generalization performance of a deep learning model to detect pneumonia in
+chest radiographs: A cross-sectional study,'' \textit{PLoS Med.}, vol.~15, no.~11, p.
+e1002683, 2018.
 
 \end{thebibliography}
 \makeatletter

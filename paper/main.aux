@@ -4,104 +4,103 @@
 \providecommand\HyField@AuxAddToCoFields[2]{}
 \citation{Pollyea2022}
 \citation{Gocek2011}
+\citation{WHOHAEM5}
+\citation{PelgerHuet}
 \citation{Akashi2000}
 \citation{WHOHAEM5}
-\citation{PelgerHuet}
-\citation{WHOHAEM5}
-\citation{PelgerHuet}
 \@writefile{toc}{\contentsline {section}{\numberline {1}Introduction}{1}{section.1}\protected@file@percent }
-\@writefile{toc}{\contentsline {subsection}{\numberline {1.1}Clinical Motivation}{1}{subsection.1.1}\protected@file@percent }
-\@writefile{toc}{\contentsline {subsection}{\numberline {1.2}Hematopoietic Background}{1}{subsection.1.2}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {1.1}Motivation}{1}{subsection.1.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {1.2}Task and Classes}{1}{subsection.1.2}\protected@file@percent }
+\citation{TorralbaEfros2011}
 \citation{TorralbaEfros2011}
 \citation{Geirhos2020}
 \citation{Zech2018}
 \citation{DeGrave2021}
+\citation{Winkler2019}
 \citation{Macenko2009}
+\citation{Ganin2016}
+\citation{Matek2019}
+\citation{Acevedo2020}
+\@writefile{toc}{\contentsline {subsection}{\numberline {1.3}Contributions}{2}{subsection.1.3}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {2}Related Work}{2}{section.2}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.1}Dataset Bias and Shortcut Learning}{2}{subsection.2.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.2}Confounding in Medical Imaging}{2}{subsection.2.2}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.3}Single-Cell Cytomorphology}{2}{subsection.2.3}\protected@file@percent }
+\citation{Roberts2021}
+\citation{Kapoor2023}
 \citation{Matek2019}
 \citation{DonaJui}
 \citation{CNMC}
-\@writefile{toc}{\contentsline {subsection}{\numberline {1.3}Morphological Signatures of Malignancy}{2}{subsection.1.3}\protected@file@percent }
-\@writefile{toc}{\contentsline {subsection}{\numberline {1.4}Contributions}{2}{subsection.1.4}\protected@file@percent }
-\@writefile{toc}{\contentsline {section}{\numberline {2}Related Work}{2}{section.2}\protected@file@percent }
-\@writefile{toc}{\contentsline {section}{\numberline {3}Materials}{2}{section.3}\protected@file@percent }
-\@writefile{toc}{\contentsline {subsection}{\numberline {3.1}Image Datasets}{2}{subsection.3.1}\protected@file@percent }
 \citation{Pollyea2022,Gocek2011}
 \citation{PyTorch}
 \citation{sklearn}
 \citation{Matplotlib}
-\@writefile{toc}{\contentsline {subsection}{\numberline {3.2}Label Construction}{3}{subsection.3.2}\protected@file@percent }
-\@writefile{toc}{\contentsline {subsection}{\numberline {3.3}Compute Environment}{3}{subsection.3.3}\protected@file@percent }
-\@writefile{lof}{\contentsline {figure}{\numberline {1}{\ignorespaces ECHO architecture. The discriminative head produces the forward subtype prediction, the CINN receives a \emph  {detached} copy of the feature trunk and conditioned on a learned embedding of the subtype label $\mathbf  {e}_y$, forms an exactly invertible, class-conditional model of the trunk features for backward and inverse analysis and generation. The detachment, together with a zero blend weight into the subtype decision, prevents the flow from influencing the forward classifier.}}{3}{figure.caption.1}\protected@file@percent }
-\providecommand*\caption@xref[2]{\@setref\relax\@undefined{#1}}
-\newlabel{fig:pipeline}{{1}{3}{ECHO architecture. The discriminative head produces the forward subtype prediction, the CINN receives a \emph {detached} copy of the feature trunk and conditioned on a learned embedding of the subtype label $\mathbf {e}_y$, forms an exactly invertible, class-conditional model of the trunk features for backward and inverse analysis and generation. The detachment, together with a zero blend weight into the subtype decision, prevents the flow from influencing the forward classifier}{figure.caption.1}{}}
-\@writefile{toc}{\contentsline {section}{\numberline {4}Methodology}{3}{section.4}\protected@file@percent }
-\@writefile{toc}{\contentsline {subsection}{\numberline {4.1}Image Preprocessing and Augmentation}{3}{subsection.4.1}\protected@file@percent }
-\@writefile{toc}{\contentsline {subsection}{\numberline {4.2}Convolutional Morphology Branch}{3}{subsection.4.2}\protected@file@percent }
 \citation{EfficientNet}
-\citation{SENet}
-\citation{Ardizzone2019}
-\@writefile{toc}{\contentsline {subsection}{\numberline {4.3}CNN-Based Morphological Feature Extraction}{4}{subsection.4.3}\protected@file@percent }
-\@writefile{toc}{\contentsline {subsection}{\numberline {4.4}Conditioning Pathways}{4}{subsection.4.4}\protected@file@percent }
-\@writefile{toc}{\contentsline {subsection}{\numberline {4.5}Conditional Invertible Neural Network}{4}{subsection.4.5}\protected@file@percent }
-\newlabel{eq:coupling}{{1}{4}{Conditional Invertible Neural Network}{equation.1}{}}
-\@writefile{toc}{\contentsline {subsection}{\numberline {4.6}Multi-Task Classification Heads}{4}{subsection.4.6}\protected@file@percent }
-\@writefile{toc}{\contentsline {subsection}{\numberline {4.7}Training Protocol and Evaluation}{4}{subsection.4.7}\protected@file@percent }
-\@writefile{toc}{\contentsline {subsection}{\numberline {4.8}Comparison Against Single-Task Baselines}{4}{subsection.4.8}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.4}Leakage and Reliability}{3}{subsection.2.4}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {3}Data and Source Structure}{3}{section.3}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.1}Image Datasets}{3}{subsection.3.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.2}Labels and Provenance}{3}{subsection.3.2}\protected@file@percent }
+\@writefile{lot}{\contentsline {table}{\numberline {1}{\ignorespaces Training-split source composition. Each class is supplied almost entirely by a distinct dataset, so the diagnostic label and the dataset of origin nearly coincide.}}{3}{table.caption.1}\protected@file@percent }
+\providecommand*\caption@xref[2]{\@setref\relax\@undefined{#1}}
+\newlabel{tab:source}{{1}{3}{Training-split source composition. Each class is supplied almost entirely by a distinct dataset, so the diagnostic label and the dataset of origin nearly coincide}{table.caption.1}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.3}Source Composition}{3}{subsection.3.3}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {4}Methods}{3}{section.4}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {1}{\ignorespaces The two evaluation paths. The classifier (left) is trained and tested on the patient-grouped split. The domain-shortcut control (right) fits a probe on morphology-free features from the same images and the same split. A high probe score means the label is recoverable from acquisition characteristics rather than cell morphology.}}{4}{figure.caption.2}\protected@file@percent }
+\newlabel{fig:pipeline}{{1}{4}{The two evaluation paths. The classifier (left) is trained and tested on the patient-grouped split. The domain-shortcut control (right) fits a probe on morphology-free features from the same images and the same split. A high probe score means the label is recoverable from acquisition characteristics rather than cell morphology}{figure.caption.2}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.1}Classifier}{4}{subsection.4.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.2}Training and Baselines}{4}{subsection.4.2}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.3}Evaluation Protocol and Leakage Audit}{4}{subsection.4.3}\protected@file@percent }
+\@writefile{loa}{\contentsline {algorithm}{\numberline {1}{\ignorespaces ECHO evaluation protocol}}{4}{algorithm.1}\protected@file@percent }
+\newlabel{alg:echo}{{1}{4}{ECHO evaluation protocol}{algorithm.1}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.4}Domain-Shortcut Control}{4}{subsection.4.4}\protected@file@percent }
+\newlabel{sec:domainmethod}{{4.4}{4}{Domain-Shortcut Control}{subsection.4.4}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {5}Results}{4}{section.5}\protected@file@percent }
+\newlabel{sec:results}{{5}{4}{Results}{section.5}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {5.1}Forward Classification}{4}{subsection.5.1}\protected@file@percent }
+\citation{Zech2018}
+\@writefile{lof}{\contentsline {figure}{\numberline {2}{\ignorespaces Classifier confusion matrix (counts, left; row-normalized, right) on the balanced test set ($n=25/94/25$). Every error is an ALL cell read as Healthy; MDS is separated without error. ALL and Healthy are the one pair that partly shares an acquisition source, and it is the only pair the model confuses.}}{5}{figure.caption.3}\protected@file@percent }
+\newlabel{fig:conf}{{2}{5}{Classifier confusion matrix (counts, left; row-normalized, right) on the balanced test set ($n=25/94/25$). Every error is an ALL cell read as Healthy; MDS is separated without error. ALL and Healthy are the one pair that partly shares an acquisition source, and it is the only pair the model confuses}{figure.caption.3}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {5.2}The Accuracy Is a Domain Shortcut}{5}{subsection.5.2}\protected@file@percent }
+\newlabel{sec:domain}{{5.2}{5}{The Accuracy Is a Domain Shortcut}{subsection.5.2}{}}
+\@writefile{lot}{\contentsline {table}{\numberline {2}{\ignorespaces Domain-shortcut control on the balanced test set ($n{=}25/94/25$). Morphology-free classifiers match or exceed the convolutional network (macro-F1 0.94, bottom row), and stay high with color removed. LR: logistic regression. RF: random forest.}}{5}{table.caption.4}\protected@file@percent }
+\newlabel{tab:domain}{{2}{5}{Domain-shortcut control on the balanced test set ($n{=}25/94/25$). Morphology-free classifiers match or exceed the convolutional network (macro-F1 0.94, bottom row), and stay high with color removed. LR: logistic regression. RF: random forest}{table.caption.4}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {3}{\ignorespaces Macro-F1 on the balanced test set for the convolutional network and for the morphology-free probes (best of logistic regression, values from Table~\ref {tab:domain}). Every morphology-free bar reaches or exceeds the network reference line, and the grayscale thumbnail, which contains no color at all, still matches it.}}{5}{figure.caption.5}\protected@file@percent }
+\newlabel{fig:shortcut}{{3}{5}{Macro-F1 on the balanced test set for the convolutional network and for the morphology-free probes (best of logistic regression, values from Table~\ref {tab:domain}). Every morphology-free bar reaches or exceeds the network reference line, and the grayscale thumbnail, which contains no color at all, still matches it}{figure.caption.5}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {6}Discussion}{5}{section.6}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {6.1}What the Shortcut Implies}{5}{subsection.6.1}\protected@file@percent }
+\citation{Macenko2009}
+\citation{Ganin2016}
+\@writefile{toc}{\contentsline {subsection}{\numberline {6.2}What the Control Establishes}{6}{subsection.6.2}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {6.3}Why Common Remedies Do Not Apply}{6}{subsection.6.3}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {6.4}A Preliminary Source-Matched Observation}{6}{subsection.6.4}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {6.5}Recommendations}{6}{subsection.6.5}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {6.6}Framing}{7}{subsection.6.6}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {7}Limitations and Future Work}{7}{section.7}\protected@file@percent }
+\newlabel{sec:limits}{{7}{7}{Limitations and Future Work}{section.7}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {8}Reproducibility and Released Tooling}{7}{section.8}\protected@file@percent }
 \citation{Bui2026preprint}
-\@writefile{toc}{\contentsline {subsection}{\numberline {4.9}Domain-Shortcut Control}{5}{subsection.4.9}\protected@file@percent }
-\newlabel{sec:domainmethod}{{4.9}{5}{Domain-Shortcut Control}{subsection.4.9}{}}
-\@writefile{toc}{\contentsline {section}{\numberline {5}Methodological Evolution}{5}{section.5}\protected@file@percent }
-\newlabel{sec:evolution}{{5}{5}{Methodological Evolution}{section.5}{}}
-\@writefile{toc}{\contentsline {section}{\numberline {6}Results}{5}{section.6}\protected@file@percent }
-\newlabel{sec:results}{{6}{5}{Results}{section.6}{}}
-\@writefile{toc}{\contentsline {subsection}{\numberline {6.1}Evaluation Protocol}{5}{subsection.6.1}\protected@file@percent }
-\@writefile{lof}{\contentsline {figure}{\numberline {2}{\ignorespaces Test confusion matrices (counts, left; row-normalized, right) for the top-scoring configuration (CNN+CINN) on the three classes ($n=25/94/25$). Healthy and MDS are recovered without error; the only misclassifications are eight ALL cells read as Healthy (ALL recall 0.91), which lowers Healthy precision to 0.76. The Healthy--ALL boundary is examined in the Discussion.}}{5}{figure.caption.2}\protected@file@percent }
-\newlabel{fig:t5_conf}{{2}{5}{Test confusion matrices (counts, left; row-normalized, right) for the top-scoring configuration (CNN+CINN) on the three classes ($n=25/94/25$). Healthy and MDS are recovered without error; the only misclassifications are eight ALL cells read as Healthy (ALL recall 0.91), which lowers Healthy precision to 0.76. The Healthy--ALL boundary is examined in the Discussion}{figure.caption.2}{}}
-\@writefile{lot}{\contentsline {table}{\numberline {1}{\ignorespaces Subtype classification across the four separately trained configurations (three classes; patient-grouped split; 95\% bootstrap CIs; test support $n=25/94/25$). All pairwise differences lie within overlapping CIs.}}{5}{table.caption.3}\protected@file@percent }
-\newlabel{tab:t5_subtype}{{1}{5}{Subtype classification across the four separately trained configurations (three classes; patient-grouped split; 95\% bootstrap CIs; test support $n=25/94/25$). All pairwise differences lie within overlapping CIs}{table.caption.3}{}}
-\@writefile{toc}{\contentsline {subsection}{\numberline {6.2}Forward Classification: The Metric Under Audit}{5}{subsection.6.2}\protected@file@percent }
-\@writefile{toc}{\contentsline {subsection}{\numberline {6.3}The Accuracy Is a Domain Shortcut}{5}{subsection.6.3}\protected@file@percent }
-\newlabel{sec:domain}{{6.3}{5}{The Accuracy Is a Domain Shortcut}{subsection.6.3}{}}
-\@writefile{lot}{\contentsline {table}{\numberline {2}{\ignorespaces Domain-shortcut control (logistic regression). \emph  {Upper:} morphology-free classifiers on the same patient-grouped protocol and balanced test structure ($n{=}25/94/25$) match or exceed the full model (macro-F1 0.87--0.94), and stay high even with color removed, so the label is recoverable from acquisition domain alone. \emph  {Lower:} per-class source composition, with each class dominated by a distinct dataset.}}{6}{table.caption.4}\protected@file@percent }
-\newlabel{tab:domain}{{2}{6}{Domain-shortcut control (logistic regression). \emph {Upper:} morphology-free classifiers on the same patient-grouped protocol and balanced test structure ($n{=}25/94/25$) match or exceed the full model (macro-F1 0.87--0.94), and stay high even with color removed, so the label is recoverable from acquisition domain alone. \emph {Lower:} per-class source composition, with each class dominated by a distinct dataset}{table.caption.4}{}}
-\@writefile{toc}{\contentsline {subsection}{\numberline {6.4}The Invertible Component Is Isolated From the Forward Classifier}{6}{subsection.6.4}\protected@file@percent }
-\newlabel{sec:ablation}{{6.4}{6}{The Invertible Component Is Isolated From the Forward Classifier}{subsection.6.4}{}}
-\@writefile{lof}{\contentsline {figure}{\numberline {3}{\ignorespaces Feature-branch ablation across the four separately trained configurations. Subtype macro-F1 (with 95\% bootstrap CIs) and balanced accuracy lie within a narrow, overlapping band (shaded); the spread is within confidence-interval noise. Because the flow is excluded from the forward decision by construction, this ablation reports the contribution of the two encoder branches, not of the invertible component.}}{6}{figure.caption.5}\protected@file@percent }
-\newlabel{fig:t5_ablation}{{3}{6}{Feature-branch ablation across the four separately trained configurations. Subtype macro-F1 (with 95\% bootstrap CIs) and balanced accuracy lie within a narrow, overlapping band (shaded); the spread is within confidence-interval noise. Because the flow is excluded from the forward decision by construction, this ablation reports the contribution of the two encoder branches, not of the invertible component}{figure.caption.5}{}}
-\@writefile{toc}{\contentsline {subsection}{\numberline {6.5}Invertibility and Conditional Generation}{6}{subsection.6.5}\protected@file@percent }
-\newlabel{sec:latent}{{6.5}{6}{Invertibility and Conditional Generation}{subsection.6.5}{}}
-\@writefile{toc}{\contentsline {subsection}{\numberline {6.6}Auxiliary Tasks Are Weak-Label-Limited}{6}{subsection.6.6}\protected@file@percent }
-\newlabel{sec:aux}{{6.6}{6}{Auxiliary Tasks Are Weak-Label-Limited}{subsection.6.6}{}}
-\citation{Guo2017}
-\@writefile{lof}{\contentsline {figure}{\numberline {4}{\ignorespaces Reliability diagrams before (left) and after (right) post-hoc temperature scaling, with the scalar fit on a class-balanced subsample of the validation split. Scaling brings predicted confidence into closer agreement with empirical accuracy, the standard remedy for the mild miscalibration expected on a small, class-balanced test set.}}{7}{figure.caption.6}\protected@file@percent }
-\newlabel{fig:t5_cal}{{4}{7}{Reliability diagrams before (left) and after (right) post-hoc temperature scaling, with the scalar fit on a class-balanced subsample of the validation split. Scaling brings predicted confidence into closer agreement with empirical accuracy, the standard remedy for the mild miscalibration expected on a small, class-balanced test set}{figure.caption.6}{}}
-\@writefile{toc}{\contentsline {subsection}{\numberline {6.7}Calibration}{7}{subsection.6.7}\protected@file@percent }
-\@writefile{toc}{\contentsline {section}{\numberline {7}Discussion}{7}{section.7}\protected@file@percent }
-\@writefile{toc}{\contentsline {subsection}{\numberline {7.1}What the Domain Shortcut Implies}{7}{subsection.7.1}\protected@file@percent }
-\@writefile{toc}{\contentsline {subsection}{\numberline {7.2}The Ablation and the Invertible Core}{7}{subsection.7.2}\protected@file@percent }
-\@writefile{toc}{\contentsline {subsection}{\numberline {7.3}Framing}{7}{subsection.7.3}\protected@file@percent }
-\@writefile{toc}{\contentsline {section}{\numberline {8}Limitations and Future Work}{7}{section.8}\protected@file@percent }
-\newlabel{sec:limits}{{8}{7}{Limitations and Future Work}{section.8}{}}
 \bibcite{Akashi2000}{1}
-\bibcite{Ardizzone2019}{2}
+\bibcite{Acevedo2020}{2}
 \bibcite{Bui2026preprint}{3}
 \bibcite{CNMC}{4}
-\bibcite{DonaJui}{5}
-\bibcite{EfficientNet}{6}
-\bibcite{Gocek2011}{7}
-\bibcite{Guo2017}{8}
-\bibcite{Matek2019}{9}
-\bibcite{Matplotlib}{10}
-\bibcite{PelgerHuet}{11}
-\bibcite{Pollyea2022}{12}
-\bibcite{PyTorch}{13}
-\bibcite{SENet}{14}
-\bibcite{sklearn}{15}
-\bibcite{WHOHAEM5}{16}
-\bibcite{TorralbaEfros2011}{17}
-\bibcite{Geirhos2020}{18}
-\bibcite{Zech2018}{19}
-\bibcite{DeGrave2021}{20}
-\bibcite{Macenko2009}{21}
+\bibcite{DeGrave2021}{5}
+\bibcite{DonaJui}{6}
+\bibcite{EfficientNet}{7}
+\bibcite{Ganin2016}{8}
+\bibcite{Geirhos2020}{9}
+\bibcite{Gocek2011}{10}
+\bibcite{Macenko2009}{11}
+\bibcite{Matek2019}{12}
+\bibcite{Matplotlib}{13}
+\bibcite{PelgerHuet}{14}
+\bibcite{Kapoor2023}{15}
+\bibcite{Pollyea2022}{16}
+\bibcite{Roberts2021}{17}
+\bibcite{PyTorch}{18}
+\bibcite{sklearn}{19}
+\bibcite{TorralbaEfros2011}{20}
+\bibcite{WHOHAEM5}{21}
+\bibcite{Winkler2019}{22}
+\bibcite{Zech2018}{23}
 \@writefile{toc}{\contentsline {section}{\numberline {9}Conclusion}{8}{section.9}\protected@file@percent }
 \gdef \@abspage@last{8}
