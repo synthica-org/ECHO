@@ -78,11 +78,12 @@ thumbnail) trained on the same split. On a representative three-class task (Heal
 ALL, MDS) assembled from standard public datasets, the full model reaches macro-F1
 0.87--0.94 but the morphology-free controls reach \textbf{0.96} (color) and
 \textbf{0.99} (thumbnail) on the same balanced test set, matching or exceeding the
-model. Because each class is dominated by a distinct source, the reported accuracy
-is therefore largely a domain shortcut rather than evidence of learned cell
-morphology. We present this not as a defect of one model but as a cautionary,
-reproducible measurement of a confound endemic to one-source-per-class
-cytomorphology, and we release the audit tooling. The pipeline's invertible core is
+model, and remain at \textbf{0.95} with color removed. Because each class is
+dominated by a distinct source, the reported accuracy is therefore largely a domain
+shortcut rather than evidence of learned cell morphology, and one that stain or color
+normalization does not fix. The confound is a property of how public single-cell data
+is assembled rather than of any one model; we measure it reproducibly and release the
+audit tooling. The pipeline's invertible core is
 architecturally isolated from the classifier (blend weight zero, detached trunk),
 which a feature-branch ablation confirms; its value is exact invertibility and
 class-conditional generation, reported with appropriate scope. Reliable
@@ -190,6 +191,41 @@ label-conditioned latent geometry is not evidence of label-free class structure.
 (4)~released audit tooling (the patient-overlap check and the domain-shortcut probe) and a
 concrete recommendation, multi-source or leave-one-source-out validation, for making
 morphology-specific claims defensible.
+
+% =====================================================================
+\section{Related Work}
+
+That a classifier can reach high accuracy by keying on incidental properties of its
+training data rather than the signal of interest is an old observation. Torralba and
+Efros~\cite{TorralbaEfros2011} showed that images from standard vision benchmarks are
+separable by dataset of origin and that models trained on one transfer poorly to
+another. Geirhos et al.~\cite{Geirhos2020} named the general phenomenon shortcut
+learning and catalogued its signatures. The mechanism is not exotic: when a spurious
+feature is easier to fit than the intended one and correlates with the label in the
+training distribution, gradient descent will use it.
+
+Medical imaging has produced concrete instances. Zech et al.~\cite{Zech2018} found
+that a pneumonia detector trained across hospital systems had partly learned to
+identify the systems themselves, through cues such as scanner type and image
+processing, and that its accuracy fell on an external site. DeGrave et
+al.~\cite{DeGrave2021} showed that several reported COVID-19 chest-radiograph
+detectors relied on dataset-specific artifacts and laterality markers rather than
+lung pathology. In digital pathology the same concern motivates stain
+normalization~\cite{Macenko2009} and site-stratified evaluation, since scanner and
+staining protocol vary by institution.
+
+Single-cell cytomorphology inherits a sharper version of the problem, and it has
+drawn less scrutiny. Public corpora are usually built for one class or one
+acquisition setting: a leukemic-blast set, a normal-marrow set, a dysplastic-cell
+set. Assembling a multi-class task from them aligns the diagnostic label with the
+dataset, so the shortcut and the label become nearly indistinguishable by
+construction, and a patient-grouped split, now common in the field, does not separate
+them. Two aspects of our treatment differ from the prior demonstrations. They are
+mostly retrospective and specific to one dataset; we instead fold the check into the
+evaluation as a released protocol that runs the patient-level and source-level audits
+together. And rather than argue qualitatively that a shortcut exists, we quantify it
+with a morphology-free control that measures how much of a reported number a model
+could obtain without reading a cell.
 
 % =====================================================================
 \section{Materials}
@@ -571,9 +607,13 @@ The central result of this study is that the forward metric above is reproduced 
 classifiers that see no cell morphology at all. On the same balanced test structure
 ($n{=}25/94/25$), a logistic regression on 15 per-channel color statistics reaches
 macro-F1 \textbf{0.96}, and one on an $8{\times}8$ thumbnail reaches \textbf{0.99}
-(Table~\ref{tab:domain})---at or above every trained configuration's 0.87--0.94.
+(Table~\ref{tab:domain}), at or above every trained configuration's 0.87--0.94.
 Since these inputs contain no resolvable morphology, the three classes are almost
-perfectly separable by acquisition domain.
+perfectly separable by acquisition domain. Removing color does not rescue the
+metric: recomputing the same features on grayscale images still yields 0.81 and
+0.95 (Table~\ref{tab:domain}), because the sources differ in brightness, resolution,
+and layout as well as stain. The confound is a property of the acquisition, and
+a color normalizer would not remove it.
 
 The reason is the per-class source composition (Table~\ref{tab:domain}, lower panel):
 Healthy is supplied almost entirely by bone-marrow/blood-smear cell-type corpora, ALL
@@ -591,21 +631,22 @@ patient level---exactly the gap the domain-shortcut control is meant to close.
 
 \begin{table}[!t]
   \centering
-  \caption{Domain-shortcut control. \emph{Upper:} morphology-free classifiers on the
-  same patient-grouped protocol and balanced test structure ($n{=}25/94/25$) match or
-  exceed the full model (macro-F1 0.87--0.94), so the label is recoverable from
-  acquisition domain alone. \emph{Lower:} per-class source composition---each class is
-  dominated by a distinct dataset.}
+  \caption{Domain-shortcut control (logistic regression). \emph{Upper:} morphology-free
+  classifiers on the same patient-grouped protocol and balanced test structure
+  ($n{=}25/94/25$) match or exceed the full model (macro-F1 0.87--0.94), and stay high
+  even with color removed, so the label is recoverable from acquisition domain alone.
+  \emph{Lower:} per-class source composition, with each class dominated by a distinct
+  dataset.}
   \label{tab:domain}
   \small
   \renewcommand{\arraystretch}{1.15}
   \setlength{\tabcolsep}{4pt}
   \begin{tabular}{lcc}
     \toprule
-    \textbf{Morphology-free features} & \textbf{Log.\ reg.} & \textbf{Rand.\ forest} \\
+    \textbf{Morphology-free features} & \textbf{Color} & \textbf{Grayscale} \\
     \midrule
-    Color moments (15-d)            & 0.96 & 0.77 \\
-    $8{\times}8$ thumbnail (192-d)  & \textbf{0.99} & 0.69 \\
+    Color moments (15-d)            & 0.96 & 0.81 \\
+    $8{\times}8$ thumbnail (192-d)  & \textbf{0.99} & \textbf{0.95} \\
     \midrule
     \multicolumn{3}{l}{\emph{Full model, reference: macro-F1 0.87--0.94}} \\
     \bottomrule
@@ -663,45 +704,21 @@ under a class-conditioned base; it cannot out-discriminate a purely discriminati
 reading the same features. The flow's role is generative and representational, which
 we examine next.
 
-\subsection{Invertibility, Conditional Generation, and Latent
-Geometry}\label{sec:latent}
+\subsection{Invertibility and Conditional Generation}\label{sec:latent}
 
 The CINN's genuine, non-circular value is that it is an exactly invertible,
-class-conditional model of the trunk features. Invertibility is exact by
-construction: the coupling layers admit a closed-form inverse, and a
-forward/inverse round trip reproduces the input trunk to a mean absolute error of
-order $10^{-8}$. This makes two backward operations well-defined---class-conditional
-sampling (drawing feature vectors from $p(\mathbf{z}\mid y)$ for a chosen subtype
-$y$) and counterfactual label shift (re-decoding a real cell's latent code under a
-different subtype to see how its features move). These are capabilities a
-feed-forward discriminative head does not provide, and they are the substantive
-justification for the invertible design; we report the round-trip error and the
-conditional-generation and label-shift analyses with the released artifacts.
-
-We also report the geometry of the latent codes, but with an explicit caveat that
-governs its interpretation. The codes are the flow's forward map $\mathbf{z} =
-f(\text{trunk}, y)$ evaluated at the \emph{true} subtype $y$; because the transform
-is conditioned on the very label whose separation we then measure, the resulting
-silhouette is a property of a label-conditional representation and is \emph{not}
-evidence that class identity is recoverable without the label. With that caveat, the
-global silhouette is 0.748 (Fig.~\ref{fig:t5_latent}); per class ALL separates most
-(0.931), Healthy well (0.698), and MDS least (0.111), the last consistent with
-dysplastic morphology occupying an intermediate region. Given the label conditioning, we treat these numbers as descriptive diagnostics
-rather than as the paper's headline result. The label-free trunk-embedding control is
-reported in the released latent analysis so the reader can judge how much separation
-is intrinsic to the encoder versus induced by conditioning.
-
-\begin{figure}[!t]
-  \centering
-  \includegraphics[width=0.80\columnwidth]{t5_latent_space.png}
-  \caption{Two-dimensional projection of the CINN latent codes, colored by subtype.
-  Global silhouette 0.75 (ALL 0.93, Healthy 0.70, MDS 0.11), measured in the full
-  latent space, not the projection. The codes are conditioned on the true subtype
-  label, so this geometry is label-conditional and does not by itself establish
-  label-free recoverability; the trunk-embedding control is reported in the released
-  analysis.}
-  \label{fig:t5_latent}
-\end{figure}
+class-conditional model of the trunk features: the coupling layers admit a
+closed-form inverse, a forward/inverse round trip reproduces the input trunk to a
+mean absolute error of order $10^{-8}$, and the flow supports class-conditional
+sampling and counterfactual label shift, operations a feed-forward head does not
+provide. We also measure the geometry of the latent codes, subject to a caveat that
+governs its reading. The codes are the flow's forward map $\mathbf{z} =
+f(\text{trunk}, y)$ evaluated at the \emph{true} subtype $y$, so their global
+silhouette of 0.75 (0.93 for ALL, 0.11 for MDS) reflects a label-conditional
+representation and is not evidence that identity is recoverable without the label. We
+report it as a diagnostic against the label-free trunk-embedding control, released
+with the code, rather than as a result. None of this bears on the forward metric or
+the domain-shortcut finding, which is where the paper's argument rests.
 
 \subsection{Auxiliary Tasks Are Weak-Label-Limited}\label{sec:aux}
 
@@ -867,8 +884,8 @@ stand.
 \renewcommand{\section}{\@ifstar{\@gobble}{\@gobble}}
 \makeatother
 \begin{thebibliography}{99}
-\small
-\setlength{\itemsep}{6pt plus 1pt}
+\footnotesize
+\setlength{\itemsep}{0pt plus 0.4pt}
 \setlength{\parskip}{0pt}
 \setlength{\parsep}{0pt}
 \setlength{\labelsep}{0.6em}
@@ -949,6 +966,31 @@ F. Pedregosa et al., ``Scikit-learn: Machine learning in Python,''
 J. D. Khoury et al., ``The 5th edition of the WHO classification of
 haematolymphoid tumours: Myeloid and histiocytic/dendritic neoplasms,''
 \textit{Leukemia}, vol.~36, pp.~1703--1719, 2022.
+
+\bibitem{TorralbaEfros2011}
+A. Torralba and A. A. Efros, ``Unbiased look at dataset bias,'' in \textit{Proc.\
+IEEE Conf.\ Comput.\ Vis.\ Pattern Recognit.\ (CVPR)}, 2011, pp.~1521--1528.
+
+\bibitem{Geirhos2020}
+R. Geirhos, J.-H. Jacobsen, C. Michaelis, R. Zemel, W. Brendel, M. Bethge, and
+F. A. Wichmann, ``Shortcut learning in deep neural networks,'' \textit{Nat.\ Mach.\
+Intell.}, vol.~2, no.~11, pp.~665--673, 2020.
+
+\bibitem{Zech2018}
+J. R. Zech, M. A. Badgeley, M. Liu, A. B. Costa, J. J. Titano, and E. K. Oermann,
+``Variable generalization performance of a deep learning model to detect pneumonia
+in chest radiographs: A cross-sectional study,'' \textit{PLoS Med.}, vol.~15,
+no.~11, p.~e1002683, 2018.
+
+\bibitem{DeGrave2021}
+A. J. DeGrave, J. D. Janizek, and S.-I. Lee, ``AI for radiographic COVID-19
+detection selects shortcuts over signal,'' \textit{Nat.\ Mach.\ Intell.}, vol.~3,
+no.~7, pp.~610--619, 2021.
+
+\bibitem{Macenko2009}
+M. Macenko et al., ``A method for normalizing histology slides for quantitative
+analysis,'' in \textit{Proc.\ IEEE Int.\ Symp.\ Biomed.\ Imaging (ISBI)}, 2009,
+pp.~1107--1110.
 
 \end{thebibliography}
 \makeatletter
